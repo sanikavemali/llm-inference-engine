@@ -7,7 +7,21 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # -O2 for every build. Leave CMAKE_BUILD_TYPE empty so it does not add -O3/-O0.
-add_compile_options(-O2 -g -Wall -Wextra -Wpedantic)
+# Warning flags are for the C++ compiler only (nvcc does not accept them).
+add_compile_options(-O2 $<$<COMPILE_LANGUAGE:CXX>:-g$<SEMICOLON>-Wall$<SEMICOLON>-Wextra$<SEMICOLON>-Wpedantic>)
+
+# Optional CUDA backend: cmake -B build -DGPT2_CUDA=ON [-DCMAKE_CUDA_ARCHITECTURES=75]
+# Off by default, so machines without the CUDA toolkit (e.g. macOS) build as before.
+option(GPT2_CUDA "Build the CUDA backend (needs nvcc and an NVIDIA GPU to run)" OFF)
+if(GPT2_CUDA)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 60 75)  # P100 = sm_60, T4 = sm_75
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    find_package(CUDAToolkit REQUIRED)
+endif()
 
 set(GPT2_WEIGHTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M.bin"
     CACHE FILEPATH "Path to the exported GPT-2 weight file")
@@ -32,6 +46,17 @@ add_library(gpt2_core
 find_package(Threads REQUIRED)
 target_include_directories(gpt2_core PUBLIC src)
 target_link_libraries(gpt2_core PUBLIC Threads::Threads)
+
+# CUDA backend: kernels (.cu, compiled by nvcc) and the GPU model (plain C++ on gpu.h).
+if(GPT2_CUDA)
+    add_library(gpt2_cuda
+        src/cuda/gpu_runtime.cu
+        src/cuda/kernels.cu
+        src/cuda/gpu_model.cpp)
+    target_include_directories(gpt2_cuda PUBLIC src/cuda)
+    target_link_libraries(gpt2_cuda PUBLIC gpt2_core CUDA::cudart)
+    target_compile_definitions(gpt2_cuda PUBLIC GPT2_WITH_CUDA)
+endif()
 
 # Text generation CLI: ./build/gpt2 "prompt" --max-tokens 50 --temperature 0.8 --top-k 40
 add_executable(gpt2 src/cli.cpp)
@@ -90,3 +115,4 @@ set_tests_properties(generate PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_ops_fast tests/test_ops_fast.cpp)
 target_link_libraries(test_ops_fast PRIVATE gpt2_core)
 add_test(NAME ops_fast COMMAND test_ops_fast)
+
