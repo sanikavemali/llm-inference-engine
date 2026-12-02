@@ -13,7 +13,9 @@ set(GPT2_WEIGHTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M.bin"
     CACHE FILEPATH "Path to the exported GPT-2 weight file")
 
 # Engine core: a library, so main and the tests link the same code.
-add_library(gpt2 src/loader.cpp)
+add_library(gpt2
+    src/loader.cpp
+    src/ops.cpp)
 target_include_directories(gpt2 PUBLIC src)
 
 # Prints every tensor's name and shape.
