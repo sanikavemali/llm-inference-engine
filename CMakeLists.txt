@@ -23,8 +23,16 @@ add_library(gpt2_core
     src/attention.cpp
     src/attention_kv.cpp
     src/model.cpp
-    src/tokenizer.cpp)
+    src/tokenizer.cpp
+    src/generate.cpp)
 target_include_directories(gpt2_core PUBLIC src)
+
+# Text generation CLI: ./build/gpt2 "prompt" --max-tokens 50 --temperature 0.8 --top-k 40
+add_executable(gpt2 src/cli.cpp)
+target_link_libraries(gpt2 PRIVATE gpt2_core)
+target_compile_definitions(gpt2 PRIVATE
+    GPT2_DEFAULT_WEIGHTS="${GPT2_WEIGHTS}"
+    GPT2_DEFAULT_TOKENIZER="${GPT2_TOKENIZER}")
 
 # Prints every tensor's name and shape.
 add_executable(gpt2_main src/main.cpp)
@@ -64,3 +72,10 @@ target_link_libraries(test_tokenizer PRIVATE gpt2_core)
 add_test(NAME tokenizer
          COMMAND test_tokenizer ${GPT2_TOKENIZER} ${CMAKE_SOURCE_DIR}/tests/data/tokenizer_ref.txt)
 set_tests_properties(tokenizer PROPERTIES SKIP_RETURN_CODE 77)
+
+# Greedy generation vs HF (with and without KV cache); reports tokens/sec.
+add_executable(test_generate tests/test_generate.cpp)
+target_link_libraries(test_generate PRIVATE gpt2_core)
+add_test(NAME generate
+         COMMAND test_generate ${GPT2_WEIGHTS} ${GPT2_TOKENIZER} ${CMAKE_SOURCE_DIR}/tests/data/generate_ref.txt)
+set_tests_properties(generate PROPERTIES SKIP_RETURN_CODE 77)
