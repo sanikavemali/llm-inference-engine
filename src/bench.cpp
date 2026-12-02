@@ -42,12 +42,13 @@ int argmax(const std::vector<float>& v) {
 
 }  // namespace
 
-int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
-    const int V = int(model.config().vocab_size);
+int run_benchmark(Decoder& dec, const Tokenizer& tok, const BenchOptions& opt) {
+    const std::string label = dec.describe();
+    const int V = int(dec.config().vocab_size);
     const int P = opt.prompt_tokens, G = opt.gen_tokens;
-    if (P < 1 || G < 1 || opt.runs < 1 || P + G > int(model.config().n_ctx)) {
+    if (P < 1 || G < 1 || opt.runs < 1 || P + G > int(dec.config().n_ctx)) {
         std::fprintf(stderr, "bench: need prompt >= 1, gen >= 1, runs >= 1, prompt + gen <= %u\n",
-                     model.config().n_ctx);
+                     dec.config().n_ctx);
         return 2;
     }
 
@@ -57,17 +58,16 @@ int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
     while (int(prompt.size()) < P) prompt.insert(prompt.end(), passage.begin(), passage.end());
     prompt.resize(P);
 
-    KVCache cache = model.make_cache();
     std::vector<float> logits(V);
 
     // One run: prefill the prompt, then decode G tokens greedily, one at a time.
     // If prof_pre/prof_dec are given, the per-op profiler is on and its totals
     // for each phase are added to them.
     auto one_run = [&](double& prefill_s, double& decode_s, double* prof_pre, double* prof_dec) {
-        cache.reset();
+        dec.reset();
         if (prof_pre) { prof::reset(); prof::enable(true); }
         auto t0 = clock_type::now();
-        model.forward_cached(prompt.data(), P, cache, logits.data());
+        dec.step(prompt.data(), P, logits.data());
         prefill_s = seconds_since(t0);
         if (prof_pre) for (int i = 0; i < prof::kNumOps; ++i) prof_pre[i] += prof::g_seconds[i];
 
@@ -75,7 +75,7 @@ int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
         if (prof_dec) prof::reset();
         t0 = clock_type::now();
         for (int g = 0; g < G; ++g) {
-            model.forward_cached(&next, 1, cache, logits.data());
+            dec.step(&next, 1, logits.data());
             next = argmax(logits);
         }
         decode_s = seconds_since(t0);
@@ -85,16 +85,16 @@ int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
 
     std::printf("benchmark: GPT-2 124M | prompt %d tokens, then %d decode steps | %d runs + 1 warmup\n",
                 P, G, opt.runs);
-    std::printf("config:    %s\n\n", opt.label.c_str());
+    std::printf("config:    %s\n\n", label.c_str());
 
-    double pre, dec;
-    one_run(pre, dec, nullptr, nullptr);  // warmup: page in weights, size buffers
+    double pre_s, dec_s;
+    one_run(pre_s, dec_s, nullptr, nullptr);  // warmup: page in weights, size buffers
 
     std::vector<double> pre_tps, dec_tps;
     for (int r = 0; r < opt.runs; ++r) {
-        one_run(pre, dec, nullptr, nullptr);
-        pre_tps.push_back(P / pre);
-        dec_tps.push_back(G / dec);
+        one_run(pre_s, dec_s, nullptr, nullptr);
+        pre_tps.push_back(P / pre_s);
+        dec_tps.push_back(G / dec_s);
     }
     Stat sp = stats(pre_tps), sd = stats(dec_tps);
     std::printf("prefill: %8.1f tok/s  (+/- %.1f)   %8.2f ms per %d-token prompt\n", sp.mean, sp.sd,
@@ -107,9 +107,9 @@ int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
     double wall_pre = 0, wall_dec = 0;
     const int pr = std::max(1, opt.profile_runs);
     for (int r = 0; r < pr; ++r) {
-        one_run(pre, dec, prof_pre, prof_dec);
-        wall_pre += pre;
-        wall_dec += dec;
+        one_run(pre_s, dec_s, prof_pre, prof_dec);
+        wall_pre += pre_s;
+        wall_dec += dec_s;
     }
     const double pre_ms = 1000.0 * wall_pre / pr;           // per prompt
     const double dec_ms = 1000.0 * wall_dec / pr / G;       // per token
@@ -135,7 +135,7 @@ int run_benchmark(GPT2& model, const Tokenizer& tok, const BenchOptions& opt) {
                 100 * (dec_ms - sum_dec) / dec_ms);
     std::printf("  %-12s %12.2f %6.1f%%   %14.3f %6.1f%%\n\n", "total", pre_ms, 100.0, dec_ms, 100.0);
 
-    std::printf("RESULT | %s | prefill %.1f tok/s | decode %.1f tok/s\n", opt.label.c_str(), sp.mean,
+    std::printf("RESULT | %s | prefill %.1f tok/s | decode %.1f tok/s\n", label.c_str(), sp.mean,
                 sd.mean);
     return 0;
 }

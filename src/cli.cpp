@@ -16,7 +16,6 @@
 
 #include "bench.h"
 #include "generate.h"
-#include "ops_fast.h"
 #include "loader.h"
 #include "model.h"
 #include "tokenizer.h"
@@ -50,13 +49,6 @@ static void usage(const char* argv0) {
                  "  --weights PATH     (default %s)\n"
                  "  --tokenizer PATH   (default %s)\n",
                  argv0, GPT2_DEFAULT_WEIGHTS, GPT2_DEFAULT_TOKENIZER);
-}
-
-static std::string kernel_desc(const GPT2& m) {
-    if (m.exec().naive) return "naive (single-threaded)";
-    std::string d = "fast, " + std::to_string(m.threads()) + " threads";
-    d += m.exec().simd && matmul_has_simd() ? ", NEON" : ", no SIMD";
-    return d;
 }
 
 int main(int argc, char** argv) {
@@ -117,8 +109,8 @@ int main(int argc, char** argv) {
         double load_s = std::chrono::duration<double>(clock::now() - t0).count();
 
         if (bench) {
-            bopt.label = kernel_desc(model);
-            return run_benchmark(model, tok, bopt);
+            CpuDecoder dec(model);
+            return run_benchmark(dec, tok, bopt);
         }
 
         if (stop_at_eot) opt.stop_token = tok.eot_id();
@@ -141,7 +133,7 @@ int main(int argc, char** argv) {
         const int decode_steps = st.new_tokens - 1;
         std::fprintf(stderr, "\n--\n");
         std::fprintf(stderr, "load:     %.2f s (weights + tokenizer)\n", load_s);
-        std::fprintf(stderr, "kernels:  %s\n", kernel_desc(model).c_str());
+        std::fprintf(stderr, "kernels:  %s\n", CpuDecoder(model).describe().c_str());
         std::fprintf(stderr, "prompt:   %d tokens in %.3f s (%.1f tok/s), = time to first token\n",
                      st.prompt_tokens, st.prefill_seconds, st.prompt_tokens / st.prefill_seconds);
         if (decode_steps > 0) {

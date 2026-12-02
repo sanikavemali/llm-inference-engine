@@ -26,6 +26,7 @@ add_library(gpt2_core
     src/tokenizer.cpp
     src/generate.cpp
     src/bench.cpp
+    src/decoder.cpp
     src/threadpool.cpp
     src/ops_fast.cpp)
 find_package(Threads REQUIRED)

@@ -7,6 +7,7 @@
 #include <random>
 #include <vector>
 
+#include "decoder.h"
 #include "model.h"
 
 struct GenerateOptions {
@@ -36,6 +37,11 @@ int sample_token(const float* logits, int vocab_size, float temperature, int top
 // on_token(id) is called as soon as each token is chosen (for streaming).
 // Stops early at stop_token or when the context window (n_ctx) is full.
 // Returns the generated ids (prompt not included).
+std::vector<int> generate(Decoder& dec, const std::vector<int>& prompt, const GenerateOptions& opt,
+                          const std::function<void(int)>& on_token = nullptr,
+                          GenerateStats* stats = nullptr);
+
+// Convenience: generate on the CPU model (wraps it in a CpuDecoder).
 std::vector<int> generate(GPT2& model, const std::vector<int>& prompt, const GenerateOptions& opt,
                           const std::function<void(int)>& on_token = nullptr,
                           GenerateStats* stats = nullptr);

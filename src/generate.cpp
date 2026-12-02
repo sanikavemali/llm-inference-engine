@@ -40,18 +40,24 @@ int sample_token(const float* logits, int V, float temperature, int top_k, std::
 
 std::vector<int> generate(GPT2& model, const std::vector<int>& prompt, const GenerateOptions& opt,
                           const std::function<void(int)>& on_token, GenerateStats* stats) {
+    CpuDecoder dec(model);
+    return generate(dec, prompt, opt, on_token, stats);
+}
+
+std::vector<int> generate(Decoder& dec, const std::vector<int>& prompt, const GenerateOptions& opt,
+                          const std::function<void(int)>& on_token, GenerateStats* stats) {
     using clock = std::chrono::steady_clock;
     if (prompt.empty()) throw std::runtime_error("generate: prompt must contain at least one token");
 
-    const int V = int(model.config().vocab_size);
-    const int n_ctx = int(model.config().n_ctx);
+    const int V = int(dec.config().vocab_size);
+    const int n_ctx = int(dec.config().n_ctx);
     if (int(prompt.size()) > n_ctx) throw std::runtime_error("generate: prompt longer than n_ctx");
 
     std::mt19937_64 rng(opt.seed);
     std::vector<int> seq = prompt;  // prompt + generated so far
     std::vector<int> out;
     std::vector<float> logits(V);
-    KVCache cache = model.make_cache();
+    dec.reset();
     GenerateStats st;
     st.prompt_tokens = int(prompt.size());
 
@@ -59,13 +65,13 @@ std::vector<int> generate(GPT2& model, const std::vector<int>& prompt, const Gen
         auto t0 = clock::now();
         if (opt.use_cache) {
             if (step == 0) {
-                model.forward_cached(seq.data(), int(seq.size()), cache, logits.data());  // prefill
+                dec.step(seq.data(), int(seq.size()), logits.data());  // prefill
             } else {
-                model.forward_cached(&seq.back(), 1, cache, logits.data());  // just the new token
+                dec.step(&seq.back(), 1, logits.data());  // just the new token
             }
         } else {
-            cache.reset();  // no reuse: recompute keys/values for the whole sequence
-            model.forward_cached(seq.data(), int(seq.size()), cache, logits.data());
+            dec.reset();  // no reuse: recompute keys/values for the whole sequence
+            dec.step(seq.data(), int(seq.size()), logits.data());
         }
         double dt = std::chrono::duration<double>(clock::now() - t0).count();
         (step == 0 ? st.prefill_seconds : st.decode_seconds) += dt;
