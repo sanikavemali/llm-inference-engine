@@ -11,6 +11,8 @@ add_compile_options(-O2 -g -Wall -Wextra -Wpedantic)
 
 set(GPT2_WEIGHTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M.bin"
     CACHE FILEPATH "Path to the exported GPT-2 weight file")
+set(GPT2_ACTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M-acts.bin"
+    CACHE FILEPATH "HF reference activations from scripts/gen_model_refs.py")
 
 # Engine core: a library, so main and the tests link the same code.
 add_library(gpt2
@@ -40,3 +42,8 @@ target_link_libraries(test_ops PRIVATE gpt2)
 target_include_directories(test_ops PRIVATE tests/data)
 add_test(NAME ops COMMAND test_ops)
 
+# Forward pass vs HF, stage by stage. Activations come from scripts/gen_model_refs.py.
+add_executable(test_model tests/test_model.cpp)
+target_link_libraries(test_model PRIVATE gpt2)
+add_test(NAME model COMMAND test_model ${GPT2_WEIGHTS} ${GPT2_ACTS})
+set_tests_properties(model PROPERTIES SKIP_RETURN_CODE 77)
