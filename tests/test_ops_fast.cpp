@@ -25,12 +25,12 @@ static std::vector<float> randn(size_t n, std::mt19937& rng) {
     return v;
 }
 
-static void test_matmul(ThreadPool& pool, int M, int K, int N, bool bias, std::mt19937& rng) {
+static void test_matmul(ThreadPool& pool, int M, int K, int N, bool bias, bool simd, std::mt19937& rng) {
     auto x = randn(size_t(M) * K, rng), W = randn(size_t(K) * N, rng), b = randn(N, rng);
     std::vector<float> ref(size_t(M) * N), got(size_t(M) * N + 1, NAN), bound(size_t(M) * N, 0.0f);
     got.back() = 12345.0f;
     matmul(ref.data(), x.data(), W.data(), bias ? b.data() : nullptr, M, K, N);
-    matmul_fast(pool, got.data(), x.data(), W.data(), bias ? b.data() : nullptr, M, K, N);
+    matmul_fast(pool, got.data(), x.data(), W.data(), bias ? b.data() : nullptr, M, K, N, simd);
     for (int i = 0; i < M; ++i)
         for (int k = 0; k < K; ++k)
             for (int j = 0; j < N; ++j) bound[size_t(i) * N + j] += std::fabs(x[size_t(i) * K + k] * W[size_t(k) * N + j]);
@@ -39,8 +39,8 @@ static void test_matmul(ThreadPool& pool, int M, int K, int N, bool bias, std::m
     for (size_t e = 0; e < ref.size(); ++e) {
         const float tol = 1e-5f * bound[e] + 1e-6f + (bias ? 1e-6f * std::fabs(b[e % N]) : 0.0f);
         if (!std::isfinite(got[e]) || std::fabs(got[e] - ref[e]) > tol) {
-            std::fprintf(stderr, "FAIL matmul M=%d K=%d N=%d bias=%d threads=%d: [%zu,%zu] got %.7g want %.7g\n",
-                         M, K, N, bias, pool.size(), e / N, e % N, got[e], ref[e]);
+            std::fprintf(stderr, "FAIL matmul M=%d K=%d N=%d bias=%d simd=%d threads=%d: [%zu,%zu] got %.7g want %.7g\n",
+                         M, K, N, bias, simd, pool.size(), e / N, e % N, got[e], ref[e]);
             ++g_failures;
             return;
         }
@@ -98,8 +98,10 @@ int main() {
                                  {3, 17, 129}, {4, 64, 65},  {7, 33, 200},  {16, 768, 768}, {33, 100, 3072},
                                  {128, 768, 64}, {1, 5, 1000}, {9, 1, 31}};
         for (auto& s : shapes) {
-            test_matmul(pool, s[0], s[1], s[2], true, rng);
-            test_matmul(pool, s[0], s[1], s[2], false, rng);
+            for (bool simd : {true, false}) {
+                test_matmul(pool, s[0], s[1], s[2], true, simd, rng);
+                test_matmul(pool, s[0], s[1], s[2], false, simd, rng);
+            }
         }
         const int att[][3] = {{1, 1, 1}, {3, 2, 2}, {5, 3, 4}, {17, 12, 64}, {64, 12, 64}, {9, 4, 7}};
         for (auto& a : att) test_attention(pool, a[0], a[1], a[2], rng);
@@ -108,6 +110,7 @@ int main() {
         std::printf("fast ops test: FAIL (%d of %d cases)\n", g_failures, g_cases);
         return 1;
     }
-    std::printf("fast ops test: PASS (%d cases, threads 1/3/10)\n", g_cases);
+    std::printf("fast ops test: PASS (%d cases, threads 1/3/10, NEON %s)\n", g_cases,
+                matmul_has_simd() ? "+ scalar" : "unavailable: scalar only");
     return 0;
 }

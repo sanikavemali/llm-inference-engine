@@ -116,7 +116,7 @@ void GPT2::op_matmul(float* out, const float* x, const float* W, const float* b,
     if (exec_.naive) {
         matmul(out, x, W, b, M, K, N);
     } else {
-        matmul_fast(*pool_, out, x, W, b, M, K, N);
+        matmul_fast(*pool_, out, x, W, b, M, K, N, exec_.simd);
     }
 }
 

@@ -8,6 +8,7 @@ KV cache, mean of 5 runs after 1 warmup. Per-op breakdown from 2 separate profil
 |---|---|---:|---:|
 | 0 | baseline (naive, single-threaded) | 172.1 | 96.4 |
 | 1 | multithreaded matmul + attention (4 P-cores) | 336.6 | 106.9 |
+| 2 | NEON register-blocked matmul | 925.8 | 102.4 |
 
 ## Step 0: baseline
 
@@ -65,3 +66,24 @@ Thread scaling (`--runs 3 --threads N`), before the K-split fix for 1 thread:
 - Prefill scales with cores, but the 1-thread fast kernel (117 tok/s) is slower than naive
   (172): a 64-column block of W is re-read from L2 for every one of the 128 rows.
   Next: a register-blocked SIMD kernel.
+
+## Step 2: NEON matmul (4x16 register-blocked micro-kernel; 4-row K-split for decode)
+
+```
+prefill:    925.8 tok/s  (+/- 16.0)     138.26 ms per 128-token prompt
+decode:     102.4 tok/s  (+/- 2.0)       9.77 ms per token
+
+  op             prefill ms       %    decode ms/tok       %
+  layernorm            3.26    2.4%            0.025    0.3%
+  matmul              87.16   63.1%            4.837   50.1%
+  attention            7.25    5.2%            0.397    4.1%
+  gelu                35.39   25.6%            0.254    2.6%
+  logits               4.53    3.3%            4.081   42.2%
+```
+- Prefill matmul 340 -> 87 ms (3.9x): ~250 GFLOP/s on 4 cores. The compiler already
+  vectorized the scalar loop; the win is register blocking: a 4x16 output tile stays in
+  16 NEON registers for the whole K loop, so each W vector loaded feeds 4 FMAs and the
+  output is never loaded/stored inside the loop.
+- Decode unchanged (within noise): it is memory-bound, and SIMD does not reduce the
+  340 MB of weights each token must read.
+- Now hot: decode -> logits (42%, still single-threaded); prefill -> gelu (26%, single-threaded).

@@ -40,6 +40,7 @@ struct KVCache {
 struct ExecConfig {
     bool naive = false;  // true: the original single-threaded ops (ops.cpp, attention.cpp)
     int threads = 0;     // fast path thread count; 0 = number of performance cores
+    bool simd = true;    // fast path: NEON matmul kernels (false = scalar loops, step 1)
 };
 
 class GPT2 {

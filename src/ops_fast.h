@@ -5,9 +5,15 @@
 
 #include "threadpool.h"
 
-// y[M,N] = x[M,K] @ W[K,N] + b[N] (b may be nullptr), parallel over blocks of output columns.
+// y[M,N] = x[M,K] @ W[K,N] + b[N] (b may be nullptr).
+//   M <= 4 (decode): K is split across tasks (each streams a contiguous slab of W), then reduced.
+//   larger M (prefill): 2-D output tiles; with simd, a 4x16 register-blocked NEON micro-kernel.
+// simd = false keeps the scalar loops (the compiler may still auto-vectorize them).
 void matmul_fast(ThreadPool& pool, float* out, const float* x, const float* W, const float* b,
-                 int M, int K, int N);
+                 int M, int K, int N, bool simd = true);
+
+// True if this build has the NEON kernels (arm64); otherwise simd falls back to scalar.
+bool matmul_has_simd();
 
 // Causal multi-head attention for T query rows at absolute positions pos0..pos0+T-1.
 //   q:    [T, q_stride], head h at columns h*head_dim
