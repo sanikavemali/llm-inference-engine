@@ -239,9 +239,13 @@ void GPT2::forward_impl(const int* tokens, int T, KVCache* cache, float* logits,
     emit("ln_f", ln_.data(), C);
 
     PROF_SCOPE(Logits);
+    auto head = [&](const float* h, float* out) {
+        if (exec_.naive) lm_head(h, out);
+        else lm_head_fast(*pool_, h, wte_, out, C, V, exec_.simd);
+    };
     if (last_only) {
-        lm_head(ln_.data() + size_t(T - 1) * C, logits);
+        head(ln_.data() + size_t(T - 1) * C, logits);
     } else {
-        for (int t = 0; t < T; ++t) lm_head(ln_.data() + size_t(t) * C, logits + size_t(t) * V);
+        for (int t = 0; t < T; ++t) head(ln_.data() + size_t(t) * C, logits + size_t(t) * V);
     }
 }

@@ -23,3 +23,8 @@ bool matmul_has_simd();
 // Parallel over (head, query row) pairs.
 void attention_fast(ThreadPool& pool, float* out, const float* q, int q_stride, const float* K,
                     const float* V, int kv_stride, int T, int pos0, int n_head, int head_dim);
+
+// Tied LM head for one row: out[v] = dot(h, wte[v]) for v in [0, V); wte is [V, C].
+// Parallel over chunks of contiguous vocab rows; with simd, NEON dot products 4 rows at a time.
+void lm_head_fast(ThreadPool& pool, const float* h, const float* wte, float* out, int C, int V,
+                  bool simd = true);

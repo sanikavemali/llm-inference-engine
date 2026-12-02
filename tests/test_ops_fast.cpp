@@ -89,6 +89,31 @@ static void test_attention(ThreadPool& pool, int T, int H, int hd, std::mt19937&
     }
 }
 
+static void test_lm_head(ThreadPool& pool, int C, int V, bool simd, std::mt19937& rng) {
+    auto h = randn(C, rng), wte = randn(size_t(V) * C, rng);
+    std::vector<float> got(size_t(V) + 1, NAN);
+    got.back() = 12345.0f;
+    lm_head_fast(pool, h.data(), wte.data(), got.data(), C, V, simd);
+    ++g_cases;
+    for (int v = 0; v < V; ++v) {
+        double ref = 0, bound = 0;
+        for (int c = 0; c < C; ++c) {
+            ref += double(h[c]) * wte[size_t(v) * C + c];
+            bound += std::fabs(double(h[c]) * wte[size_t(v) * C + c]);
+        }
+        if (!std::isfinite(got[v]) || std::fabs(got[v] - ref) > 1e-5 * bound + 1e-6) {
+            std::fprintf(stderr, "FAIL lm_head C=%d V=%d simd=%d threads=%d: [%d] got %.7g want %.7g\n", C, V,
+                         simd, pool.size(), v, got[v], ref);
+            ++g_failures;
+            return;
+        }
+    }
+    if (got.back() != 12345.0f) {
+        std::fprintf(stderr, "FAIL lm_head C=%d V=%d: wrote past the end\n", C, V);
+        ++g_failures;
+    }
+}
+
 int main() {
     std::mt19937 rng(7);
     for (int threads : {1, 3, 10}) {
@@ -105,6 +130,10 @@ int main() {
         }
         const int att[][3] = {{1, 1, 1}, {3, 2, 2}, {5, 3, 4}, {17, 12, 64}, {64, 12, 64}, {9, 4, 7}};
         for (auto& a : att) test_attention(pool, a[0], a[1], a[2], rng);
+        for (bool simd : {true, false}) {
+            for (auto cv : {std::pair<int, int>{768, 1037}, {7, 9}, {3, 1}, {64, 513}, {768, 4}})
+                test_lm_head(pool, cv.first, cv.second, simd, rng);
+        }
     }
     if (g_failures) {
         std::printf("fast ops test: FAIL (%d of %d cases)\n", g_failures, g_cases);

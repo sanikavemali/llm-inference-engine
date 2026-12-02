@@ -9,6 +9,7 @@ KV cache, mean of 5 runs after 1 warmup. Per-op breakdown from 2 separate profil
 | 0 | baseline (naive, single-threaded) | 172.1 | 96.4 |
 | 1 | multithreaded matmul + attention (4 P-cores) | 336.6 | 106.9 |
 | 2 | NEON register-blocked matmul | 925.8 | 102.4 |
+| 3 | parallel NEON LM head (logits) | 998.4 | 128.8 |
 
 ## Step 0: baseline
 
@@ -87,3 +88,22 @@ decode:     102.4 tok/s  (+/- 2.0)       9.77 ms per token
 - Decode unchanged (within noise): it is memory-bound, and SIMD does not reduce the
   340 MB of weights each token must read.
 - Now hot: decode -> logits (42%, still single-threaded); prefill -> gelu (26%, single-threaded).
+
+## Step 3: logits (profile: 42% of decode, still single-threaded)
+
+```
+prefill:    998.4 tok/s  (+/- 5.9)     128.20 ms per 128-token prompt
+decode:     128.8 tok/s  (+/- 4.7)       7.76 ms per token
+
+  op             prefill ms       %    decode ms/tok       %
+  layernorm            3.30    2.6%            0.024    0.3%
+  matmul              80.65   62.6%            4.784   63.2%
+  attention            6.39    5.0%            0.362    4.8%
+  gelu                35.86   27.8%            0.249    3.3%
+  logits               2.12    1.6%            2.109   27.9%
+```
+- LM head = 50257 dot products against contiguous wte rows (154 MB). Split into chunks of
+  512 contiguous rows (no reduction needed), NEON dot products 4 rows at a time.
+- 4.08 -> 2.11 ms/token. Logits now stream ~73 GB/s and matmul ~71 GB/s: both sit at
+  the same ceiling, i.e. what 4 P-cores can pull from memory.
+- Now hot: prefill -> gelu (28%, single-threaded scalar tanh).

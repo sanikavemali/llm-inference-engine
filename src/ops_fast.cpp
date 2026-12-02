@@ -239,3 +239,85 @@ void attention_fast(ThreadPool& pool, float* out, const float* q, int q_stride, 
         }
     });
 }
+
+// =====================================================================================
+// LM head (step 3): logits[v] = dot(h, wte[v]) for every vocab row v.
+// =====================================================================================
+
+namespace {
+
+constexpr int kVocabChunk = 512;  // vocab rows per task: a contiguous 1.5 MB slab of wte
+
+#if defined(__ARM_NEON)
+// Rows [v0, v1) of wte, 4 rows per pass so each vector of h is loaded once for 4 dot products.
+void lm_head_rows_neon(const float* h, const float* wte, float* out, int C, int v0, int v1) {
+    int v = v0;
+    for (; v + 4 <= v1; v += 4) {
+        const float* e0 = wte + size_t(v) * C;
+        const float* e1 = e0 + C;
+        const float* e2 = e1 + C;
+        const float* e3 = e2 + C;
+        float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0), a2 = vdupq_n_f32(0), a3 = vdupq_n_f32(0);
+        int c = 0;
+        for (; c + 4 <= C; c += 4) {
+            const float32x4_t hv = vld1q_f32(h + c);
+            a0 = vfmaq_f32(a0, hv, vld1q_f32(e0 + c));
+            a1 = vfmaq_f32(a1, hv, vld1q_f32(e1 + c));
+            a2 = vfmaq_f32(a2, hv, vld1q_f32(e2 + c));
+            a3 = vfmaq_f32(a3, hv, vld1q_f32(e3 + c));
+        }
+        float s0 = vaddvq_f32(a0), s1 = vaddvq_f32(a1), s2 = vaddvq_f32(a2), s3 = vaddvq_f32(a3);
+        for (; c < C; ++c) {
+            s0 += h[c] * e0[c];
+            s1 += h[c] * e1[c];
+            s2 += h[c] * e2[c];
+            s3 += h[c] * e3[c];
+        }
+        out[v] = s0;
+        out[v + 1] = s1;
+        out[v + 2] = s2;
+        out[v + 3] = s3;
+    }
+    for (; v < v1; ++v) {
+        const float* e = wte + size_t(v) * C;
+        float32x4_t a = vdupq_n_f32(0);
+        int c = 0;
+        for (; c + 4 <= C; c += 4) a = vfmaq_f32(a, vld1q_f32(h + c), vld1q_f32(e + c));
+        float sum = vaddvq_f32(a);
+        for (; c < C; ++c) sum += h[c] * e[c];
+        out[v] = sum;
+    }
+}
+#endif
+
+// Same as the model's original lm_head: 8 partial sums so the compiler can vectorize.
+void lm_head_rows_scalar(const float* h, const float* wte, float* out, int C, int v0, int v1) {
+    for (int v = v0; v < v1; ++v) {
+        const float* e = wte + size_t(v) * C;
+        float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int c = 0;
+        for (; c + 8 <= C; c += 8)
+            for (int u = 0; u < 8; ++u) acc[u] += h[c + u] * e[c + u];
+        float sum = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+        for (; c < C; ++c) sum += h[c] * e[c];
+        out[v] = sum;
+    }
+}
+
+}  // namespace
+
+void lm_head_fast(ThreadPool& pool, const float* h, const float* wte, float* out, int C, int V,
+                  bool simd) {
+    const int n_chunks = (V + kVocabChunk - 1) / kVocabChunk;
+    pool.parallel_for(n_chunks, [&](int t) {
+        const int v0 = t * kVocabChunk, v1 = std::min(V, v0 + kVocabChunk);
+#if defined(__ARM_NEON)
+        if (simd) {
+            lm_head_rows_neon(h, wte, out, C, v0, v1);
+            return;
+        }
+#endif
+        (void)simd;
+        lm_head_rows_scalar(h, wte, out, C, v0, v1);
+    });
+}
