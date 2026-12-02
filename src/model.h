@@ -21,19 +21,50 @@
 using ActivationHook =
     std::function<void(const std::string& name, const float* data, int rows, int cols)>;
 
+// Keys and values of every token processed so far, for every layer.
+// k/v are [n_layer][n_ctx][C]; rows 0..len-1 of each layer are filled.
+// Memory for GPT-2 small: 12 layers * 2 * 1024 * 768 * 4 B = 72 MiB.
+struct KVCache {
+    int len = 0;  // tokens cached so far = absolute position of the next token
+    int n_layer = 0, n_ctx = 0, C = 0;
+    std::vector<float> k, v;
+
+    float* k_layer(int l) { return k.data() + size_t(l) * n_ctx * C; }
+    float* v_layer(int l) { return v.data() + size_t(l) * n_ctx * C; }
+    void reset() { len = 0; }  // forget everything (no need to clear memory)
+};
+
 class GPT2 {
 public:
     // Looks up every tensor once and checks its shape. Throws on mismatch.
     // `w` must outlive this object (the model holds pointers into it).
     explicit GPT2(const Weights& w);
 
-    // tokens[T], 1 <= T <= n_ctx, each in [0, vocab_size).
+    // Full forward pass, no cache. tokens[T], 1 <= T <= n_ctx, each in [0, vocab_size).
     // logits must hold T * vocab_size floats; row t = next-token scores after tokens[0..t].
     void forward(const int* tokens, int T, float* logits, const ActivationHook& hook = nullptr);
+
+    // Allocates a cache sized for n_ctx tokens.
+    KVCache make_cache() const;
+
+    // Incremental forward pass: processes tokens[T] at positions cache.len .. cache.len+T-1,
+    // appends their keys/values to the cache, and advances cache.len by T.
+    //   - prefill: call with the whole prompt (T = prompt length, cache empty)
+    //   - decode:  call with T = 1 for each generated token
+    // logits_last must hold vocab_size floats: scores for the token AFTER the last one.
+    // Throws if cache.len + T > n_ctx.
+    void forward_cached(const int* tokens, int T, KVCache& cache, float* logits_last,
+                        const ActivationHook& hook = nullptr);
 
     const Config& config() const { return cfg_; }
 
 private:
+    // Shared implementation. cache == nullptr: plain forward over positions 0..T-1.
+    // last_only: compute logits only for the last row (logits holds vocab_size floats).
+    void forward_impl(const int* tokens, int T, KVCache* cache, float* logits, bool last_only,
+                      const ActivationHook& hook);
+    void lm_head(const float* h, float* out) const;  // one row: out[v] = dot(h, wte[v])
+
     struct Layer {
         const float *ln_1_w, *ln_1_b;
         const float *attn_w, *attn_b;            // c_attn      [C, 3C], [3C]

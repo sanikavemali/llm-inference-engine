@@ -21,6 +21,7 @@ add_library(gpt2_core
     src/loader.cpp
     src/ops.cpp
     src/attention.cpp
+    src/attention_kv.cpp
     src/model.cpp
     src/tokenizer.cpp)
 target_include_directories(gpt2_core PUBLIC src)

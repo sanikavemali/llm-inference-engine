@@ -12,6 +12,7 @@
 //      stage that diverges.
 //   3. The predicted next token (argmax of the last logits row) equals HF's.
 //   4. Causality: logits for a prefix equal the first rows of the full run.
+//   5. KV cache: prefill + one-token decode steps give the same logits as forward().
 //
 // Tolerance (per element): |got - ref| <= kTol * (1 + |ref|). Measured float32-vs-float64
 // noise in HF peaks at about 1.5e-4 on this scale (gen_model_refs.py --calibrate).
@@ -217,6 +218,36 @@ int main(int argc, char** argv) {
         bool ok = d.finite && d.max_scaled <= 1e-5;
         std::printf("\n[4] causality: logits for first %d tokens alone vs full run: max abs %.3e  %s\n",
                     Tp, d.max_abs, ok ? "ok" : "FAIL (future tokens leak into earlier rows?)");
+        if (!ok) ++failures;
+    }
+
+    // ---- 5. KV cache: prefill half the prompt, then decode one token at a time ----
+    {
+        KVCache cache = model.make_cache();
+        std::vector<float> step(V);
+        const int split = T / 2;
+        double worst = 0;
+        bool ok = true;
+        model.forward_cached(tokens.data(), split, cache, step.data());
+        auto check_row = [&](int row) {
+            Diff d = compare(step.data(), logits.data() + size_t(row) * V, V);
+            worst = std::max(worst, d.max_abs);
+            if (!d.finite || d.max_scaled > 1e-5) {
+                std::printf("  KV mismatch at position %d: max abs %.3e\n", row, d.max_abs);
+                ok = false;
+            }
+        };
+        check_row(split - 1);
+        for (int t = split; t < T; ++t) {
+            model.forward_cached(&tokens[t], 1, cache, step.data());
+            check_row(t);
+        }
+        if (cache.len != T) {
+            std::printf("  cache.len = %d after %d tokens\n", cache.len, T);
+            ok = false;
+        }
+        std::printf("\n[5] KV cache: prefill %d + decode %d one at a time vs full forward: max abs %.3e  %s\n",
+                    split, T - split, worst, ok ? "ok" : "FAIL");
         if (!ok) ++failures;
     }
 

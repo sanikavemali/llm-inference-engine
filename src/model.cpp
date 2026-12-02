@@ -1,8 +1,10 @@
 #include "model.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "attention.h"
+#include "attention_kv.h"
 #include "ops.h"
 
 namespace {
@@ -56,13 +58,58 @@ GPT2::GPT2(const Weights& w) : cfg_(w.config) {
 }
 
 void GPT2::forward(const int* tokens, int T, float* logits, const ActivationHook& hook) {
+    forward_impl(tokens, T, nullptr, logits, /*last_only=*/false, hook);
+}
+
+KVCache GPT2::make_cache() const {
+    KVCache c;
+    c.n_layer = int(cfg_.n_layer);
+    c.n_ctx = int(cfg_.n_ctx);
+    c.C = int(cfg_.n_embd);
+    const size_t n = size_t(c.n_layer) * c.n_ctx * c.C;
+    c.k.assign(n, 0.0f);
+    c.v.assign(n, 0.0f);
+    return c;
+}
+
+void GPT2::forward_cached(const int* tokens, int T, KVCache& cache, float* logits_last,
+                          const ActivationHook& hook) {
+    if (cache.n_layer != int(cfg_.n_layer) || cache.n_ctx != int(cfg_.n_ctx) ||
+        cache.C != int(cfg_.n_embd))
+        throw std::runtime_error("KV cache was not made by this model (use make_cache())");
+    forward_impl(tokens, T, &cache, logits_last, /*last_only=*/true, hook);
+}
+
+// Tied LM head for one row: out[v] = dot(h, wte[v]).
+// Eight independent partial sums let the compiler vectorize the dot product
+// (a single running sum cannot be reordered without -ffast-math).
+void GPT2::lm_head(const float* h, float* out) const {
+    const int C = int(cfg_.n_embd), V = int(cfg_.vocab_size);
+    for (int v = 0; v < V; ++v) {
+        const float* e = wte_ + size_t(v) * C;
+        float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int c = 0;
+        for (; c + 8 <= C; c += 8) {
+            for (int u = 0; u < 8; ++u) acc[u] += h[c + u] * e[c + u];
+        }
+        float s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+        for (; c < C; ++c) s += h[c] * e[c];
+        out[v] = s;
+    }
+}
+
+void GPT2::forward_impl(const int* tokens, int T, KVCache* cache, float* logits, bool last_only,
+                        const ActivationHook& hook) {
     const int C = int(cfg_.n_embd);
     const int V = int(cfg_.vocab_size);
     const int H = int(cfg_.n_head);
     const int hd = C / H;
+    const int pos0 = cache ? cache->len : 0;  // absolute position of tokens[0]
 
-    if (T < 1 || T > int(cfg_.n_ctx))
-        throw std::runtime_error("sequence length " + std::to_string(T) + " out of range");
+    if (T < 1 || pos0 + T > int(cfg_.n_ctx))
+        throw std::runtime_error("positions " + std::to_string(pos0) + ".." +
+                                 std::to_string(pos0 + T - 1) + " exceed n_ctx " +
+                                 std::to_string(cfg_.n_ctx));
     for (int t = 0; t < T; ++t) {
         if (tokens[t] < 0 || tokens[t] >= V)
             throw std::runtime_error("token id " + std::to_string(tokens[t]) + " out of range");
@@ -80,10 +127,10 @@ void GPT2::forward(const int* tokens, int T, float* logits, const ActivationHook
         if (hook) hook(name, data, T, cols);
     };
 
-    // Embeddings: x[t] = wte[token_t] + wpe[t]
+    // Embeddings: x[t] = wte[token_t] + wpe[pos0 + t]
     for (int t = 0; t < T; ++t) {
         const float* te = wte_ + size_t(tokens[t]) * C;
-        const float* pe = wpe_ + size_t(t) * C;
+        const float* pe = wpe_ + size_t(pos0 + t) * C;
         float* xt = x_.data() + size_t(t) * C;
         for (int c = 0; c < C; ++c) xt[c] = te[c] + pe[c];
     }
@@ -98,7 +145,24 @@ void GPT2::forward(const int* tokens, int T, float* logits, const ActivationHook
         emit(p + "ln_1", ln_.data(), C);
         matmul(qkv_.data(), ln_.data(), L.attn_w, L.attn_b, T, C, 3 * C);
         emit(p + "qkv", qkv_.data(), 3 * C);
-        attention(heads_.data(), qkv_.data(), T, H, hd);
+
+        if (cache) {
+            // Append this layer's K and V for the new tokens to the cache.
+            float* K = cache->k_layer(int(i));
+            float* Vc = cache->v_layer(int(i));
+            for (int t = 0; t < T; ++t) {
+                const float* row = qkv_.data() + size_t(t) * 3 * C;
+                std::copy(row + C, row + 2 * C, K + size_t(pos0 + t) * C);
+                std::copy(row + 2 * C, row + 3 * C, Vc + size_t(pos0 + t) * C);
+            }
+            if (pos0 == 0) {
+                attention(heads_.data(), qkv_.data(), T, H, hd);  // prefill: nothing cached before
+            } else {
+                attention_kv(heads_.data(), qkv_.data(), 3 * C, K, Vc, T, pos0, H, hd);
+            }
+        } else {
+            attention(heads_.data(), qkv_.data(), T, H, hd);
+        }
         emit(p + "attn_heads", heads_.data(), C);
         matmul(proj_.data(), heads_.data(), L.attn_proj_w, L.attn_proj_b, T, C, C);
         emit(p + "attn", proj_.data(), C);
@@ -114,20 +178,14 @@ void GPT2::forward(const int* tokens, int T, float* logits, const ActivationHook
         add_inplace(x_.data(), proj_.data(), TC);
         emit(p + "out", x_.data(), C);
     }
+    if (cache) cache->len += T;
 
     layernorm(ln_.data(), x_.data(), ln_f_w_, ln_f_b_, T, C);
     emit("ln_f", ln_.data(), C);
 
-    // Tied LM head: logits[t][v] = dot(ln_f(x)[t], wte[v]). Both rows are contiguous,
-    // so this is a plain dot product, not matmul() (which wants W as [C, V]).
-    for (int t = 0; t < T; ++t) {
-        const float* h = ln_.data() + size_t(t) * C;
-        float* out = logits + size_t(t) * V;
-        for (int v = 0; v < V; ++v) {
-            const float* e = wte_ + size_t(v) * C;
-            float acc = 0.0f;
-            for (int c = 0; c < C; ++c) acc += h[c] * e[c];
-            out[v] = acc;
-        }
+    if (last_only) {
+        lm_head(ln_.data() + size_t(T - 1) * C, logits);
+    } else {
+        for (int t = 0; t < T; ++t) lm_head(ln_.data() + size_t(t) * C, logits + size_t(t) * V);
     }
 }
