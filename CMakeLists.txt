@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.20)
+project(gpt2_engine LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# -O2 for every build. Leave CMAKE_BUILD_TYPE empty so it does not add -O3/-O0.
+add_compile_options(-O2 -g -Wall -Wextra -Wpedantic)
+
+set(GPT2_WEIGHTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M.bin"
+    CACHE FILEPATH "Path to the exported GPT-2 weight file")
+
+# Engine core: a library, so main and the tests link the same code.
+add_library(gpt2 src/loader.cpp)
+target_include_directories(gpt2 PUBLIC src)
+
+# Prints every tensor's name and shape.
+add_executable(gpt2_main src/main.cpp)
+target_link_libraries(gpt2_main PRIVATE gpt2)
+
+# Tests
+enable_testing()
+
+add_executable(test_loader tests/test_loader.cpp)
+target_link_libraries(test_loader PRIVATE gpt2)
+add_test(NAME loader
+         COMMAND test_loader ${GPT2_WEIGHTS} ${CMAKE_SOURCE_DIR}/tests/data/loader_ref.txt)
+# Exit code 77 = weights file missing -> reported as "skipped" instead of failed.
+set_tests_properties(loader PROPERTIES SKIP_RETURN_CODE 77)
