@@ -116,3 +116,17 @@ add_executable(test_ops_fast tests/test_ops_fast.cpp)
 target_link_libraries(test_ops_fast PRIVATE gpt2_core)
 add_test(NAME ops_fast COMMAND test_ops_fast)
 
+# CUDA tests: each kernel vs the CPU ops, and the GPU forward pass vs HF.
+# Exit code 77 (no GPU, or weights missing) -> skipped.
+if(GPT2_CUDA)
+    add_executable(test_cuda_kernels tests/test_cuda_kernels.cpp)
+    target_link_libraries(test_cuda_kernels PRIVATE gpt2_cuda)
+    add_test(NAME cuda_kernels COMMAND test_cuda_kernels)
+    set_tests_properties(cuda_kernels PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(test_cuda_model tests/test_cuda_model.cpp)
+    target_link_libraries(test_cuda_model PRIVATE gpt2_cuda)
+    add_test(NAME cuda_model
+             COMMAND test_cuda_model ${GPT2_WEIGHTS} ${GPT2_ACTS} ${CMAKE_SOURCE_DIR}/tests/data/generate_ref.txt)
+    set_tests_properties(cuda_model PROPERTIES SKIP_RETURN_CODE 77)
+endif()

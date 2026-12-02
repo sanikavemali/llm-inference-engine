@@ -7,6 +7,7 @@
 //
 // Exit codes: 0 pass, 1 fail, 77 weights or tokenizer missing (CTest: skipped).
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <fstream>
