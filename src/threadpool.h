@@ -33,7 +33,7 @@ public:
     // Not reentrant: fn must not call parallel_for on the same pool.
     void parallel_for(int n_tasks, const std::function<void(int)>& fn);
 
-    // Performance cores on Apple silicon (hw.perflevel0.physicalcpu), else all cores.
+    // All hardware threads (see threadpool.cpp for the measurements behind this choice).
     static int default_threads();
 
 private:

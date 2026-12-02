@@ -45,7 +45,7 @@ static void usage(const char* argv0) {
                  "  --gen-tokens N     decode steps (default 64)\n"
                  "common:\n"
                  "  --naive            use the original single-threaded kernels (before/after)\n"
-                 "  --threads N        threads for the optimized kernels (default: performance cores)\n"
+                 "  --threads N        threads for the optimized kernels (default: all cores)\n"
                  "  --no-simd          optimized kernels without NEON (multithreading only)\n"
                  "  --weights PATH     (default %s)\n"
                  "  --tokenizer PATH   (default %s)\n",

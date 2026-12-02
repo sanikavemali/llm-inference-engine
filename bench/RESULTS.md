@@ -10,6 +10,12 @@ KV cache, mean of 5 runs after 1 warmup. Per-op breakdown from 2 separate profil
 | 1 | multithreaded matmul + attention (4 P-cores) | 336.6 | 106.9 |
 | 2 | NEON register-blocked matmul | 925.8 | 102.4 |
 | 3 | parallel NEON LM head (logits) | 998.4 | 128.8 |
+| 4 | parallel GELU | 1247.5 | 127.4 |
+| 5 | default threads 4 -> all 10 cores | 1578.2 | 144.3 |
+
+Final before/after, interleaved runs under the same thermal conditions (median of 3):
+naive **163.6 / 91.4** vs optimized **1578.2 / 144.3** tok/s, i.e. **9.6x prefill, 1.6x decode**.
+Steps 0-4 were measured one after another during the session; step 5 is the interleaved median.
 
 ## Step 0: baseline
 
@@ -107,3 +113,50 @@ decode:     128.8 tok/s  (+/- 4.7)       7.76 ms per token
 - 4.08 -> 2.11 ms/token. Logits now stream ~73 GB/s and matmul ~71 GB/s: both sit at
   the same ceiling, i.e. what 4 P-cores can pull from memory.
 - Now hot: prefill -> gelu (28%, single-threaded scalar tanh).
+
+## Step 4: GELU (profile: 28% of prefill, single-threaded)
+
+```
+prefill:   1247.5 tok/s  (+/- 12.3)     102.61 ms per 128-token prompt
+decode:     127.4 tok/s  (+/- 5.3)       7.85 ms per token
+  gelu                 8.24    7.9%            0.227    3.0%    (was 35.86 ms prefill)
+```
+- 4.7M scalar tanh calls per prefill. Elementwise, so split into 16K-element chunks;
+  same std::tanh, results bit-identical. Decode (3072 values) is one chunk, run inline.
+
+## Step 5: thread count (data-driven)
+
+Interleaved rounds (4, 6, 10, 4, 6, 10, ...), medians of 3:
+
+| threads | prefill | decode |
+|---:|---:|---:|
+| 4 (P-cores) | 1050 | 130.6 |
+| 6 | 1277 | 149.3 |
+| 10 (all) | 1504 | 143.1 |
+
+- Prefill (compute-bound) scales with every core, efficiency cores included.
+- Decode (memory-bound) needs more than the 4 P-cores to saturate DRAM: per-core
+  outstanding-miss limits cap each core's bandwidth. Past ~6 threads it flattens: each of
+  ~100 parallel ops per token waits for its slowest participant.
+- Default is now all cores (best prefill, within 4% of best decode, portable).
+
+Final profile (10 threads):
+```
+prefill:   1507.3 tok/s  (+/- 17.1)      84.92 ms per 128-token prompt
+decode:     145.1 tok/s  (+/- 1.9)       6.89 ms per token
+  op             prefill ms       %    decode ms/tok       %
+  layernorm            4.35    5.2%            0.028    0.4%
+  matmul              66.31   79.1%            4.699   67.8%
+  attention            5.42    6.5%            0.450    6.5%
+  gelu                 5.43    6.5%            0.245    3.5%
+  logits               1.47    1.8%            1.462   21.1%
+```
+- Logits now stream 154 MB in 1.46 ms = ~105 GB/s, near the M4's ~120 GB/s peak.
+- Decode matmuls reach only ~72 GB/s: 48 small ops per token (2.4-9.4 MB each), each with
+  two barriers (K-split + reduce). That per-op overhead is the next target.
+
+## Next ideas (not done)
+- Fewer barriers per decode matmul (fuse the reduction, or fuse q/k/v + MLP ops).
+- Smaller weights: fp16 or int8 halves/quarters the bytes per token, the real decode limit
+  (fp32 ceiling ~240 tok/s at 120 GB/s; fp16 ~480).
+- Batching several sequences per decode step: same weight reads, more tokens.

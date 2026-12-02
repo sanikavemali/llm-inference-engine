@@ -4,7 +4,6 @@
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
-#include <sys/sysctl.h>
 #endif
 
 namespace {
@@ -31,14 +30,16 @@ void prefer_performance_cores() {
 
 }  // namespace
 
-int ThreadPool::default_threads() {
-#if defined(__APPLE__)
-    int n = 0;
-    size_t len = sizeof n;
-    if (sysctlbyname("hw.perflevel0.physicalcpu", &n, &len, nullptr, 0) == 0 && n > 0) return n;
-#endif
-    return std::max(1u, std::thread::hardware_concurrency());
-}
+// All cores, efficiency cores included. Measured on an M4 (4P + 6E), --bench medians:
+//   threads  prefill  decode
+//      4      1050    130.6   (P-cores only)
+//      6      1277    149.3
+//     10      1504    143.1
+// Prefill is compute-bound and scales with every core. Decode is memory-bound: it needs
+// more cores than the P-cluster to saturate DRAM, then flattens as each parallel op
+// waits on its slowest (efficiency-core) participant. All cores is best overall and
+// portable; --threads overrides it.
+int ThreadPool::default_threads() { return int(std::max(1u, std::thread::hardware_concurrency())); }
 
 ThreadPool::ThreadPool(int n_threads) {
     prefer_performance_cores();

@@ -39,7 +39,7 @@ struct KVCache {
 // How forward passes execute.
 struct ExecConfig {
     bool naive = false;  // true: the original single-threaded ops (ops.cpp, attention.cpp)
-    int threads = 0;     // fast path thread count; 0 = number of performance cores
+    int threads = 0;     // fast path thread count; 0 = all cores
     bool simd = true;    // fast path: NEON matmul kernels (false = scalar loops, step 1)
 };
 
@@ -67,7 +67,7 @@ public:
 
     const Config& config() const { return cfg_; }
 
-    // Choose naive vs optimized kernels and the thread count. Default: fast, P-cores.
+    // Choose naive vs optimized kernels and the thread count. Default: fast, all cores.
     void configure(const ExecConfig& exec);
     const ExecConfig& exec() const { return exec_; }
     int threads() const { return exec_.naive ? 1 : pool_->size(); }

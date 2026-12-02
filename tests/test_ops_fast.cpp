@@ -114,6 +114,23 @@ static void test_lm_head(ThreadPool& pool, int C, int V, bool simd, std::mt19937
     }
 }
 
+static void test_gelu(ThreadPool& pool, int n, std::mt19937& rng) {
+    auto x = randn(size_t(n), rng);
+    for (auto& v : x) v *= 4.0f;
+    std::vector<float> ref(n), got(x);
+    gelu(ref.data(), x.data(), n);
+    gelu_fast(pool, got.data(), n);
+    ++g_cases;
+    for (int i = 0; i < n; ++i) {
+        if (got[i] != ref[i]) {  // same formula, same std::tanh: must be bit-identical
+            std::fprintf(stderr, "FAIL gelu n=%d threads=%d: [%d] got %.9g want %.9g\n", n, pool.size(), i,
+                         got[i], ref[i]);
+            ++g_failures;
+            return;
+        }
+    }
+}
+
 int main() {
     std::mt19937 rng(7);
     for (int threads : {1, 3, 10}) {
@@ -130,6 +147,7 @@ int main() {
         }
         const int att[][3] = {{1, 1, 1}, {3, 2, 2}, {5, 3, 4}, {17, 12, 64}, {64, 12, 64}, {9, 4, 7}};
         for (auto& a : att) test_attention(pool, a[0], a[1], a[2], rng);
+        for (int n : {1, 3072, 16384, 16385, 128 * 3072}) test_gelu(pool, n, rng);
         for (bool simd : {true, false}) {
             for (auto cv : {std::pair<int, int>{768, 1037}, {7, 9}, {3, 1}, {64, 513}, {768, 4}})
                 test_lm_head(pool, cv.first, cv.second, simd, rng);

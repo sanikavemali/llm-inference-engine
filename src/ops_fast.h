@@ -28,3 +28,6 @@ void attention_fast(ThreadPool& pool, float* out, const float* q, int q_stride, 
 // Parallel over chunks of contiguous vocab rows; with simd, NEON dot products 4 rows at a time.
 void lm_head_fast(ThreadPool& pool, const float* h, const float* wte, float* out, int C, int V,
                   bool simd = true);
+
+// In-place GELU (tanh approximation) over n values, parallel over chunks; bit-identical to gelu().
+void gelu_fast(ThreadPool& pool, float* x, int n);

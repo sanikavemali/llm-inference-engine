@@ -146,7 +146,8 @@ void GPT2::op_layernorm(float* out, const float* x, const float* g, const float*
 
 void GPT2::op_gelu(float* x, int n) {
     PROF_SCOPE(Gelu);
-    gelu(x, x, n);
+    if (exec_.naive) gelu(x, x, n);
+    else gelu_fast(*pool_, x, n);
 }
 
 void GPT2::op_residual(float* x, const float* y, size_t n) {

@@ -321,3 +321,20 @@ void lm_head_fast(ThreadPool& pool, const float* h, const float* wte, float* out
         lm_head_rows_scalar(h, wte, out, C, v0, v1);
     });
 }
+
+// =====================================================================================
+// GELU (step 4): elementwise, so just split into chunks. Same formula and std::tanh as
+// the reference, so results are bit-identical; only the work is spread across cores.
+// =====================================================================================
+
+void gelu_fast(ThreadPool& pool, float* x, int n) {
+    constexpr int kChunk = 16384;
+    const float c = 0.7978845608f;  // sqrt(2 / pi)
+    pool.parallel_for((n + kChunk - 1) / kChunk, [&](int t) {
+        const int i1 = std::min(n, (t + 1) * kChunk);
+        for (int i = t * kChunk; i < i1; ++i) {
+            const float v = x[i];
+            x[i] = 0.5f * v * (1.0f + std::tanh(c * (v + 0.044715f * v * v * v)));
+        }
+    });
+}
