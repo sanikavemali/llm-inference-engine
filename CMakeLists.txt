@@ -61,6 +61,9 @@ endif()
 # Text generation CLI: ./build/gpt2 "prompt" --max-tokens 50 --temperature 0.8 --top-k 40
 add_executable(gpt2 src/cli.cpp)
 target_link_libraries(gpt2 PRIVATE gpt2_core)
+if(GPT2_CUDA)
+    target_link_libraries(gpt2 PRIVATE gpt2_cuda)
+endif()
 target_compile_definitions(gpt2 PRIVATE
     GPT2_DEFAULT_WEIGHTS="${GPT2_WEIGHTS}"
     GPT2_DEFAULT_TOKENIZER="${GPT2_TOKENIZER}")

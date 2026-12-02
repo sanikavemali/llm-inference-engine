@@ -4,6 +4,7 @@
 //   ./build/gpt2 "Alan Turing was" --greedy
 //   ./build/gpt2 "Alan Turing was" --no-cache       # recompute everything each step
 //   ./build/gpt2 --bench                            # prefill/decode tok/s + per-op breakdown
+//   ./build/gpt2 "Alan Turing was" --device cuda    # run on the GPU (build with -DGPT2_CUDA=ON)
 //
 // Generated text goes to stdout; timing stats go to stderr.
 
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <random>
 #include <string>
 
@@ -19,6 +21,9 @@
 #include "loader.h"
 #include "model.h"
 #include "tokenizer.h"
+#ifdef GPT2_WITH_CUDA
+#include "gpu_model.h"
+#endif
 
 #ifndef GPT2_DEFAULT_WEIGHTS
 #define GPT2_DEFAULT_WEIGHTS "weights/gpt2-124M.bin"
@@ -43,9 +48,11 @@ static void usage(const char* argv0) {
                  "  --prompt-tokens N  prefill length (default 128)\n"
                  "  --gen-tokens N     decode steps (default 64)\n"
                  "common:\n"
-                 "  --naive            use the original single-threaded kernels (before/after)\n"
-                 "  --threads N        threads for the optimized kernels (default: all cores)\n"
-                 "  --no-simd          optimized kernels without NEON (multithreading only)\n"
+                 "  --device D         cpu (default) or cuda\n"
+                 "  --gpu-matmul M     cuda matmul kernel: tiled (default) or naive\n"
+                 "  --naive            cpu: the original single-threaded kernels (before/after)\n"
+                 "  --threads N        cpu: threads for the optimized kernels (default: all cores)\n"
+                 "  --no-simd          cpu: optimized kernels without NEON (multithreading only)\n"
                  "  --weights PATH     (default %s)\n"
                  "  --tokenizer PATH   (default %s)\n",
                  argv0, GPT2_DEFAULT_WEIGHTS, GPT2_DEFAULT_TOKENIZER);
@@ -58,6 +65,7 @@ int main(int argc, char** argv) {
     bool have_prompt = false, have_seed = false, stop_at_eot = true, bench = false;
     BenchOptions bopt;
     ExecConfig exec;
+    std::string device = "cpu", gpu_matmul = "tiled";
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -79,6 +87,8 @@ int main(int argc, char** argv) {
             else if (a == "--no-stop") stop_at_eot = false;
             else if (a == "--bench") bench = true;
             else if (a == "--naive") exec.naive = true;
+            else if (a == "--device") device = value();
+            else if (a == "--gpu-matmul") gpu_matmul = value();
             else if (a == "--threads") exec.threads = std::stoi(value());
             else if (a == "--no-simd") exec.simd = false;
             else if (a == "--runs") bopt.runs = std::stoi(value());
@@ -96,22 +106,42 @@ int main(int argc, char** argv) {
     }
     if (!bench && (!have_prompt || prompt.empty())) { usage(argv[0]); return 2; }
     if (opt.max_new_tokens < 1) { std::fprintf(stderr, "--max-tokens must be >= 1\n"); return 2; }
+    if (device != "cpu" && device != "cuda") { std::fprintf(stderr, "--device must be cpu or cuda\n"); return 2; }
+    if (gpu_matmul != "tiled" && gpu_matmul != "naive") { std::fprintf(stderr, "--gpu-matmul must be tiled or naive\n"); return 2; }
+#ifndef GPT2_WITH_CUDA
+    if (device == "cuda") {
+        std::fprintf(stderr, "--device cuda: this binary was built without CUDA (configure with -DGPT2_CUDA=ON)\n");
+        return 2;
+    }
+#endif
     if (!have_seed) opt.seed = (uint64_t(std::random_device{}()) << 32) | std::random_device{}();
 
     try {
         auto t0 = clock::now();
         Weights w;
         w.load(weights_path);
-        GPT2 model(w);
-        model.configure(exec);
         Tokenizer tok;
         tok.load(tok_path);
+
+        // The model for the chosen device, behind the Decoder interface.
+        std::unique_ptr<GPT2> cpu_model;
+#ifdef GPT2_WITH_CUDA
+        std::unique_ptr<GPT2Cuda> gpu_model;
+#endif
+        std::unique_ptr<Decoder> dec;
+        if (device == "cpu") {
+            cpu_model = std::make_unique<GPT2>(w);
+            cpu_model->configure(exec);
+            dec = std::make_unique<CpuDecoder>(*cpu_model);
+        } else {
+#ifdef GPT2_WITH_CUDA
+            gpu_model = std::make_unique<GPT2Cuda>(w, gpu_matmul == "naive" ? GpuMatmul::Naive : GpuMatmul::Tiled);
+            dec = std::make_unique<CudaDecoder>(*gpu_model);
+#endif
+        }
         double load_s = std::chrono::duration<double>(clock::now() - t0).count();
 
-        if (bench) {
-            CpuDecoder dec(model);
-            return run_benchmark(dec, tok, bopt);
-        }
+        if (bench) return run_benchmark(*dec, tok, bopt);
 
         if (stop_at_eot) opt.stop_token = tok.eot_id();
         std::vector<int> ids = tok.encode(prompt);
@@ -121,7 +151,7 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
 
         GenerateStats st;
-        generate(model, ids, opt, [&](int id) {
+        generate(*dec, ids, opt, [&](int id) {
             if (id == tok.eot_id()) return;  // don't print the literal "<|endoftext|>"
             const std::string& b = tok.token_bytes(id);
             std::fwrite(b.data(), 1, b.size(), stdout);
@@ -132,8 +162,9 @@ int main(int argc, char** argv) {
 
         const int decode_steps = st.new_tokens - 1;
         std::fprintf(stderr, "\n--\n");
-        std::fprintf(stderr, "load:     %.2f s (weights + tokenizer)\n", load_s);
-        std::fprintf(stderr, "kernels:  %s\n", CpuDecoder(model).describe().c_str());
+        std::fprintf(stderr, "load:     %.2f s (weights + tokenizer%s)\n", load_s,
+                     device == "cuda" ? " + upload to GPU" : "");
+        std::fprintf(stderr, "kernels:  %s\n", dec->describe().c_str());
         std::fprintf(stderr, "prompt:   %d tokens in %.3f s (%.1f tok/s), = time to first token\n",
                      st.prompt_tokens, st.prefill_seconds, st.prompt_tokens / st.prefill_seconds);
         if (decode_steps > 0) {
