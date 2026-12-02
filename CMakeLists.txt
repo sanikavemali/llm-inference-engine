@@ -25,8 +25,12 @@ add_library(gpt2_core
     src/model.cpp
     src/tokenizer.cpp
     src/generate.cpp
-    src/bench.cpp)
+    src/bench.cpp
+    src/threadpool.cpp
+    src/ops_fast.cpp)
+find_package(Threads REQUIRED)
 target_include_directories(gpt2_core PUBLIC src)
+target_link_libraries(gpt2_core PUBLIC Threads::Threads)
 
 # Text generation CLI: ./build/gpt2 "prompt" --max-tokens 50 --temperature 0.8 --top-k 40
 add_executable(gpt2 src/cli.cpp)
@@ -80,3 +84,8 @@ target_link_libraries(test_generate PRIVATE gpt2_core)
 add_test(NAME generate
          COMMAND test_generate ${GPT2_WEIGHTS} ${GPT2_TOKENIZER} ${CMAKE_SOURCE_DIR}/tests/data/generate_ref.txt)
 set_tests_properties(generate PROPERTIES SKIP_RETURN_CODE 77)
+
+# Optimized kernels vs the reference ops on many shapes and thread counts.
+add_executable(test_ops_fast tests/test_ops_fast.cpp)
+target_link_libraries(test_ops_fast PRIVATE gpt2_core)
+add_test(NAME ops_fast COMMAND test_ops_fast)

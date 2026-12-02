@@ -7,6 +7,7 @@ KV cache, mean of 5 runs after 1 warmup. Per-op breakdown from 2 separate profil
 | step | change | prefill tok/s | decode tok/s |
 |---|---|---:|---:|
 | 0 | baseline (naive, single-threaded) | 172.1 | 96.4 |
+| 1 | multithreaded matmul + attention (4 P-cores) | 336.6 | 106.9 |
 
 ## Step 0: baseline
 
@@ -30,3 +31,37 @@ decode:      96.4 tok/s  (+/- 0.7)      10.38 ms per token
 - Decode: every token streams all 498 MB of weights. Matmul reads 340 MB in 5.5 ms (~62 GB/s),
   logits read wte (154 MB) in 3.85 ms (~40 GB/s). M4 memory bandwidth is ~120 GB/s, so
   fp32 decode is capped near 120 / 0.498 = ~240 tok/s.
+
+## Step 1: multithreading (thread pool, 4 threads = performance cores)
+
+```
+prefill:    336.6 tok/s  (+/- 7.2)     380.23 ms per 128-token prompt
+decode:     106.9 tok/s  (+/- 0.5)       9.35 ms per token
+
+  op             prefill ms       %    decode ms/tok       %
+  layernorm            3.51    0.9%            0.024    0.3%
+  matmul             340.17   86.3%            4.763   50.6%
+  attention            6.85    1.7%            0.338    3.6%
+  gelu                38.19    9.7%            0.250    2.7%
+  logits               4.71    1.2%            3.993   42.5%
+```
+Thread scaling (`--runs 3 --threads N`), before the K-split fix for 1 thread:
+
+| threads | prefill | decode |
+|---:|---:|---:|
+| 1 | 116.7 | 36.6 (96.5 after fix) |
+| 2 | 212.8 | 105.3 |
+| 3 | 282.0 | 107.1 |
+| 4 | 333.3 | 106.2 |
+| 6 | 381.5 | 119.0 |
+| 10 | 465.5 | 116.4 |
+
+- First attempt split every matmul into 64-column blocks: decode got SLOWER (96 -> 71 tok/s).
+  With one token, each thread read a 256-byte piece of every W row and then jumped
+  3-12 KB: a strided pattern the prefetcher cannot stream. Fix: for M <= 4 split K instead,
+  so each task streams a contiguous slab of W rows into a private partial sum, then reduce.
+- Decode plateaus at ~107 tok/s from 2 threads: logits (single-threaded) are now 42% of
+  each token (Amdahl), and the matmuls run at ~72 GB/s.
+- Prefill scales with cores, but the 1-thread fast kernel (117 tok/s) is slower than naive
+  (172): a 64-column block of W is re-read from L2 for every one of the 128 rows.
+  Next: a register-blocked SIMD kernel.

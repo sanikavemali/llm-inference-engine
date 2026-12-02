@@ -9,10 +9,12 @@
 //   logits = ln_f(x) @ wte^T          (LM head tied to the token embeddings)
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "loader.h"
+#include "threadpool.h"
 
 // Called at checkpoints during forward() so tests can inspect activations.
 // `data` is [rows, cols] row-major and only valid during the call.
@@ -32,6 +34,12 @@ struct KVCache {
     float* k_layer(int l) { return k.data() + size_t(l) * n_ctx * C; }
     float* v_layer(int l) { return v.data() + size_t(l) * n_ctx * C; }
     void reset() { len = 0; }  // forget everything (no need to clear memory)
+};
+
+// How forward passes execute.
+struct ExecConfig {
+    bool naive = false;  // true: the original single-threaded ops (ops.cpp, attention.cpp)
+    int threads = 0;     // fast path thread count; 0 = number of performance cores
 };
 
 class GPT2 {
@@ -58,6 +66,11 @@ public:
 
     const Config& config() const { return cfg_; }
 
+    // Choose naive vs optimized kernels and the thread count. Default: fast, P-cores.
+    void configure(const ExecConfig& exec);
+    const ExecConfig& exec() const { return exec_; }
+    int threads() const { return exec_.naive ? 1 : pool_->size(); }
+
 private:
     // Shared implementation. cache == nullptr: plain forward over positions 0..T-1.
     // last_only: compute logits only for the last row (logits holds vocab_size floats).
@@ -83,6 +96,8 @@ private:
     };
 
     Config cfg_;
+    ExecConfig exec_;
+    std::unique_ptr<ThreadPool> pool_;
     const float* wte_;    // [V, C]
     const float* wpe_;    // [n_ctx, C]
     const float* ln_f_w_;

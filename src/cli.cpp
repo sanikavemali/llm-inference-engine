@@ -43,6 +43,8 @@ static void usage(const char* argv0) {
                  "  --prompt-tokens N  prefill length (default 128)\n"
                  "  --gen-tokens N     decode steps (default 64)\n"
                  "common:\n"
+                 "  --naive            use the original single-threaded kernels (before/after)\n"
+                 "  --threads N        threads for the optimized kernels (default: performance cores)\n"
                  "  --weights PATH     (default %s)\n"
                  "  --tokenizer PATH   (default %s)\n",
                  argv0, GPT2_DEFAULT_WEIGHTS, GPT2_DEFAULT_TOKENIZER);
@@ -54,6 +56,7 @@ int main(int argc, char** argv) {
     GenerateOptions opt;
     bool have_prompt = false, have_seed = false, stop_at_eot = true, bench = false;
     BenchOptions bopt;
+    ExecConfig exec;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -74,6 +77,8 @@ int main(int argc, char** argv) {
             else if (a == "--no-cache") opt.use_cache = false;
             else if (a == "--no-stop") stop_at_eot = false;
             else if (a == "--bench") bench = true;
+            else if (a == "--naive") exec.naive = true;
+            else if (a == "--threads") exec.threads = std::stoi(value());
             else if (a == "--runs") bopt.runs = std::stoi(value());
             else if (a == "--prompt-tokens") bopt.prompt_tokens = std::stoi(value());
             else if (a == "--gen-tokens") bopt.gen_tokens = std::stoi(value());
@@ -96,12 +101,14 @@ int main(int argc, char** argv) {
         Weights w;
         w.load(weights_path);
         GPT2 model(w);
+        model.configure(exec);
         Tokenizer tok;
         tok.load(tok_path);
         double load_s = std::chrono::duration<double>(clock::now() - t0).count();
 
         if (bench) {
-            bopt.label = "naive (single-threaded)";
+            bopt.label = model.exec().naive ? "naive (single-threaded)"
+                                            : "fast, " + std::to_string(model.threads()) + " threads";
             return run_benchmark(model, tok, bopt);
         }
 
@@ -125,6 +132,8 @@ int main(int argc, char** argv) {
         const int decode_steps = st.new_tokens - 1;
         std::fprintf(stderr, "\n--\n");
         std::fprintf(stderr, "load:     %.2f s (weights + tokenizer)\n", load_s);
+        std::fprintf(stderr, "kernels:  %s\n", model.exec().naive ? "naive (single-threaded)"
+                                                 : ("fast, " + std::to_string(model.threads()) + " threads").c_str());
         std::fprintf(stderr, "prompt:   %d tokens in %.3f s (%.1f tok/s), = time to first token\n",
                      st.prompt_tokens, st.prefill_seconds, st.prompt_tokens / st.prefill_seconds);
         if (decode_steps > 0) {

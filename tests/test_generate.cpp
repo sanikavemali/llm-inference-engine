@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
     std::printf("[1] tokenizer encodes the prompt to HF's ids: %s\n", enc_ok ? "ok" : "FAIL");
     if (!enc_ok) ++failures;
 
+    std::printf("kernels: fast, %d threads\n", model.threads());
     // 2-3. greedy generation, with and without the KV cache
     for (bool use_cache : {true, false}) {
         GenerateOptions opt;
@@ -109,6 +110,21 @@ int main(int argc, char** argv) {
             ++failures;
         }
         if (use_cache) std::printf("    text: \"%s\"\n", tok.decode(got).c_str());
+    }
+
+    // 3b. the original naive kernels (--naive) must give the same greedy output
+    {
+        model.configure(ExecConfig{/*naive=*/true, 0});
+        GenerateOptions opt;
+        opt.max_new_tokens = int(want.size());
+        opt.temperature = 0.0f;
+        opt.stop_token = tok.eot_id();
+        GenerateStats st;
+        bool ok = generate(model, prompt_ids, opt, nullptr, &st) == want;
+        std::printf("[3b] greedy, naive kernels: %s  (%.1f tok/s decode)\n", ok ? "matches HF exactly" : "FAIL",
+                    (st.new_tokens - 1) / st.decode_seconds);
+        if (!ok) ++failures;
+        model.configure(ExecConfig{});
     }
 
     // 4. sampling is reproducible for a fixed seed, and top_k = 1 is greedy

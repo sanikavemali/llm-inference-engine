@@ -6,6 +6,7 @@
 #include "attention.h"
 #include "attention_kv.h"
 #include "ops.h"
+#include "ops_fast.h"
 #include "profile.h"
 
 namespace {
@@ -30,6 +31,7 @@ void add_inplace(float* x, const float* y, size_t n) {
 }  // namespace
 
 GPT2::GPT2(const Weights& w) : cfg_(w.config) {
+    configure(ExecConfig{});
     const uint32_t C = cfg_.n_embd, V = cfg_.vocab_size;
     if (cfg_.n_head == 0 || C % cfg_.n_head != 0)
         throw std::runtime_error("n_embd must be divisible by n_head");
@@ -60,6 +62,13 @@ GPT2::GPT2(const Weights& w) : cfg_(w.config) {
 
 void GPT2::forward(const int* tokens, int T, float* logits, const ActivationHook& hook) {
     forward_impl(tokens, T, nullptr, logits, /*last_only=*/false, hook);
+}
+
+void GPT2::configure(const ExecConfig& exec) {
+    exec_ = exec;
+    const int n = exec.naive ? 1 : (exec.threads > 0 ? exec.threads : ThreadPool::default_threads());
+    if (!pool_ || pool_->size() != n) pool_ = std::make_unique<ThreadPool>(n);
+    exec_.threads = n;
 }
 
 KVCache GPT2::make_cache() const {
@@ -104,7 +113,11 @@ void GPT2::lm_head(const float* h, float* out) const {
 void GPT2::op_matmul(float* out, const float* x, const float* W, const float* b, int M, int K,
                      int N) {
     PROF_SCOPE(Matmul);
-    matmul(out, x, W, b, M, K, N);
+    if (exec_.naive) {
+        matmul(out, x, W, b, M, K, N);
+    } else {
+        matmul_fast(*pool_, out, x, W, b, M, K, N);
+    }
 }
 
 // K/V == nullptr: plain causal attention over qkv. Otherwise the new tokens' K/V are
@@ -112,10 +125,17 @@ void GPT2::op_matmul(float* out, const float* x, const float* W, const float* b,
 void GPT2::op_attention(float* out, const float* qkv, const float* K, const float* V, int T,
                         int pos0, int H, int hd) {
     PROF_SCOPE(Attention);
-    if (!K || pos0 == 0) {
+    const int C = H * hd;
+    if (!exec_.naive) {
+        if (K) {
+            attention_fast(*pool_, out, qkv, 3 * C, K, V, C, T, pos0, H, hd);
+        } else {
+            attention_fast(*pool_, out, qkv, 3 * C, qkv + C, qkv + 2 * C, 3 * C, T, 0, H, hd);
+        }
+    } else if (!K || pos0 == 0) {
         attention(out, qkv, T, H, hd);  // nothing cached before: the hand-written attention()
     } else {
-        attention_kv(out, qkv, 3 * H * hd, K, V, T, pos0, H, hd);
+        attention_kv(out, qkv, 3 * C, K, V, T, pos0, H, hd);
     }
 }
 
