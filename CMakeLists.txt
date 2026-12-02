@@ -31,3 +31,9 @@ add_test(NAME loader
          COMMAND test_loader ${GPT2_WEIGHTS} ${CMAKE_SOURCE_DIR}/tests/data/loader_ref.txt)
 # Exit code 77 = weights file missing -> reported as "skipped" instead of failed.
 set_tests_properties(loader PROPERTIES SKIP_RETURN_CODE 77)
+
+# Reference values in tests/data/ops_ref.h come from scripts/gen_ops_refs.py.
+add_executable(test_ops tests/test_ops.cpp)
+target_link_libraries(test_ops PRIVATE gpt2)
+target_include_directories(test_ops PRIVATE tests/data)
+add_test(NAME ops COMMAND test_ops)
