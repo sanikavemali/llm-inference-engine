@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Model weights (large binaries, regenerate with scripts/export_weights.py)
+weights/
+*.bin
+
+# Build output
+build/
+
+# macOS
+.DS_Store

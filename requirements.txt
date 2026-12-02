@@ -1,0 +1,5 @@
+# Python-side tooling only (weight export, reference outputs for tests).
+# Nothing here is linked into the C++ engine.
+numpy
+torch
+transformers
