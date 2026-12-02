@@ -1,4 +1,8 @@
-# CPU optimization log
+# Benchmark log
+
+CPU (Apple M4) first, then GPU (Kaggle T4) at the end.
+
+## CPU optimization
 
 Machine: Apple M4 (4 performance + 6 efficiency cores), 16 GB. Build: `-O2`, float32.
 Command: `./build/gpt2 --bench` = 128-token prompt (prefill) + 64 decode steps with the
@@ -167,14 +171,33 @@ Same benchmark (128-token prompt, then 64 decode steps with the KV cache), `./bu
 
 | matmul kernel (`--gpu-matmul`) | prefill tok/s | decode tok/s |
 |---|---:|---:|
-| naive (16x16 blocks, one thread per output, no reuse) | 2816 | 240 |
-| tiled (16x16 shared-memory tiles) | 3896 | 143 |
-| auto (tiled if M>1, matvec if M=1) | _pending Kaggle run_ | _pending_ |
+| naive (16x16 blocks, one thread per output, no reuse) | 2726 | 238 |
+| tiled (16x16 shared-memory tiles) | 3811 | 140 |
+| **auto** (tiled if M>1, matvec if M=1) - default | **4345** | **241** |
 
-- Prefill (M = 128): tiling reuses each loaded value 16 times, so tiled is 1.38x faster than naive.
-- Decode (M = 1): both 16x16 launches leave 15 of 16 threads per block without a row. Tiled is
-  worse still: those idle threads load zero-padded tiles and every block hits two
-  `__syncthreads()` per k-tile, for one useful row.
-- Hence `auto` (now the default): tiled for prefill, and for decode a matrix-vector launch of the
-  same naive kernel with 1-D blocks of 256 threads along N (every thread owns one output column;
-  x[k] is a broadcast, W[k][j..j+255] a coalesced read).
+Run with all three modes, all 9 tests passing. An earlier run (before auto existed) gave
+naive 2816 / 240 and tiled 3896 / 143, so run-to-run spread is roughly 2-3%.
+
+- Prefill (M = 128): tiling reuses each loaded value 16 times, so tiled is 1.4x faster than naive.
+- Decode (M = 1): a 16x16 block has one useful row. Tiled is worst: the idle threads still load
+  zero-padded tiles, and every block waits at two `__syncthreads()` per k-tile for one row of work.
+- `auto` (the default): tiled for prefill, and for M = 1 a matrix-vector launch of the naive kernel
+  with 1-D blocks of 256 threads along N (every thread owns one output column).
+  - Decode: 1.7x faster than tiled, but **no faster than naive** (241 vs 238, within noise). So
+    idle threads were not what limited naive decode.
+  - Prefill: 14% faster than tiled, because prefill only needs the LAST row's logits. That LM head
+    (M = 1, N = 50257, 154 MB of weights) now goes to matvec instead of the tiled kernel.
+
+vs the optimized M4 CPU (1578 / 144): the T4 is **2.8x on prefill and 1.7x on decode**.
+
+### Why GPU decode is still far from its limit
+- One token reads all 498 MB of fp32 weights. At the T4's 320 GB/s that is ~1.6 ms, a ceiling
+  of ~640 tok/s. We measure 4.1 ms/token (~120 GB/s effective, 38% of peak).
+- Likely cause (not yet profiled with Nsight): too little parallelism per matmul at M = 1.
+  - With one thread per output column, a 768-wide output (attention c_proj, MLP c_proj) is 768
+    threads = 3 blocks on a 40-SM GPU.
+  - Each of those threads walks all of K (768 or 3072) serially.
+  - ~150 small kernel launches per token add fixed overhead on top.
+- Fix: a split-K GEMV, with a warp (or block) per group of output columns, the K range split
+  across lanes, and a shuffle reduction. Then every SM streams weights, plus fused kernels / CUDA
+  Graphs to cut launches.
