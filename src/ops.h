@@ -29,3 +29,12 @@
 //   // Per row of x[M,N]: out = exp(x - max) / sum(exp(x - max)).
 //   // Must handle large values (1000+) and -INFINITY entries (masked positions).
 //   void softmax(float* out, const float* x, int M, int N);
+void matmul(float* out, const float* x, const float* W, const float* b,
+            int M, int K, int N);
+
+void layernorm(float* out, const float* x, const float* gamma,
+               const float* beta, int M, int N, float eps = 1e-5f);
+
+void gelu(float* out, const float* x, int n);
+
+void softmax(float* out, const float* x, int M, int N);
