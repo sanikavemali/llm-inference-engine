@@ -130,6 +130,11 @@ __global__ void matmul_naive_kernel(float* out, const float* x, const float* W, 
     out[size_t(i) * N + j] = acc;
 }
 
+// matvec launch (gpu::matvec) reuses this kernel with blockDim = (256, 1): block (bx, i)
+// computes out[i][bx*256 .. bx*256+255]. All 256 threads of a block share row i, so x[i][k]
+// is one broadcast value and W[k][j..j+255] is 256 consecutive floats (fully coalesced), and
+// for M == 1 no thread is idle.
+
 // =========================================================================================
 // matmul, tiled: shared-memory tiles
 // =========================================================================================
@@ -291,6 +296,15 @@ void matmul_naive(float* out, const float* x, const float* W, const float* b, in
     check_dims(M > 0 && K > 0 && N > 0 && M <= 65535 * 16, "matmul_naive");
     const dim3 block(16, 16);
     const dim3 grid(ceil_div(N, 16), ceil_div(M, 16));
+    matmul_naive_kernel<<<grid, block>>>(out, x, W, b, M, K, N);
+    CUDA_CHECK_LAUNCH();
+}
+
+void matvec(float* out, const float* x, const float* W, const float* b, int M, int K, int N) {
+    check_dims(M > 0 && K > 0 && N > 0 && M <= 65535, "matvec");
+    constexpr int kThreads = 256;
+    const dim3 block(kThreads, 1);
+    const dim3 grid(ceil_div(N, kThreads), M);
     matmul_naive_kernel<<<grid, block>>>(out, x, W, b, M, K, N);
     CUDA_CHECK_LAUNCH();
 }

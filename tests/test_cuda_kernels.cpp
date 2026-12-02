@@ -108,6 +108,8 @@ static void test_matmul(int M, int K, int N, bool bias) {
     report(std::string("matmul_naive ") + shape, to_host(dout), want, bound);
     gpu::matmul_tiled(dout.get(), dx.get(), dW.get(), bias ? db.get() : nullptr, M, K, N);
     report(std::string("matmul_tiled ") + shape, to_host(dout), want, bound);
+    gpu::matvec(dout.get(), dx.get(), dW.get(), bias ? db.get() : nullptr, M, K, N);
+    report(std::string("matvec       ") + shape, to_host(dout), want, bound);
 }
 
 static void test_layernorm(int M, int N) {
@@ -208,10 +210,11 @@ int main() {
     try {
         std::printf("device: %s\n", gpu::device_name().c_str());
 
-        std::printf("\nmatmul (naive and tiled)\n");
+        std::printf("\nmatmul (naive, tiled, matvec)\n");
         const int shapes[][3] = {{1, 1, 1},  {2, 3, 4},   {16, 16, 16}, {17, 33, 15}, {3, 17, 33},
                                  {33, 65, 17}, {1, 768, 2304}, {11, 768, 3072}, {11, 3072, 768},
-                                 {130, 768, 768}, {2, 768, 50257}};
+                                 {130, 768, 768}, {2, 768, 50257}, {1, 768, 50257},
+                                 {1, 3072, 768}, {1, 5, 257}};
         for (auto& s : shapes) test_matmul(s[0], s[1], s[2], /*bias=*/true);
         test_matmul(5, 40, 23, /*bias=*/false);
 

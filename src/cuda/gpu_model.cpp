@@ -29,7 +29,28 @@ void timed(prof::Op op, F&& f) {
     gpu::synchronize();
 }
 
+void dispatch_matmul(GpuMatmul mm, float* out, const float* x, const float* W, const float* b, int M,
+                     int K, int N) {
+    switch (mm) {
+        case GpuMatmul::Naive: gpu::matmul_naive(out, x, W, b, M, K, N); break;
+        case GpuMatmul::Tiled: gpu::matmul_tiled(out, x, W, b, M, K, N); break;
+        case GpuMatmul::Auto:
+            if (M == 1) gpu::matvec(out, x, W, b, M, K, N);
+            else gpu::matmul_tiled(out, x, W, b, M, K, N);
+            break;
+    }
+}
+
 }  // namespace
+
+const char* gpu_matmul_name(GpuMatmul mm) {
+    switch (mm) {
+        case GpuMatmul::Naive: return "naive";
+        case GpuMatmul::Tiled: return "tiled";
+        case GpuMatmul::Auto: break;
+    }
+    return "auto";
+}
 
 GPT2Cuda::GPT2Cuda(const Weights& w, GpuMatmul mm) : cfg_(w.config), mm_(mm) {
     if (!gpu::available()) throw std::runtime_error("no CUDA device available");
@@ -85,10 +106,7 @@ GPT2Cuda::GPT2Cuda(const Weights& w, GpuMatmul mm) : cfg_(w.config), mm_(mm) {
 }
 
 void GPT2Cuda::matmul(float* out, const float* x, const float* W, const float* b, int M, int K, int N) {
-    timed(prof::Matmul, [&] {
-        if (mm_ == GpuMatmul::Naive) gpu::matmul_naive(out, x, W, b, M, K, N);
-        else gpu::matmul_tiled(out, x, W, b, M, K, N);
-    });
+    timed(prof::Matmul, [&] { dispatch_matmul(mm_, out, x, W, b, M, K, N); });
 }
 
 void GPT2Cuda::forward(const int* tokens, int T, float* logits, const ActivationHook& hook) {
@@ -172,13 +190,13 @@ void GPT2Cuda::forward_impl(const int* tokens, int T, bool use_cache, float* log
     const float* h = last_only ? ln + size_t(T - 1) * C : ln;
     if (logits_.size() < size_t(rows) * V) logits_ = gpu::DeviceArray<float>(size_t(rows) * V);
     timed(prof::Logits, [&] {
-        if (mm_ == GpuMatmul::Naive) gpu::matmul_naive(logits_.get(), h, wteT_.get(), nullptr, rows, C, V);
-        else gpu::matmul_tiled(logits_.get(), h, wteT_.get(), nullptr, rows, C, V);
+        dispatch_matmul(mm_, logits_.get(), h, wteT_.get(), nullptr, rows, C, V);
         logits_.download(logits, size_t(rows) * V);  // waits for the GPU to finish
     });
 }
 
 std::string CudaDecoder::describe() const {
-    return std::string("cuda: ") + gpu::device_name() + ", matmul " +
-           (m_.matmul_kind() == GpuMatmul::Naive ? "naive" : "tiled");
+    std::string mm = gpu_matmul_name(m_.matmul_kind());
+    if (m_.matmul_kind() == GpuMatmul::Auto) mm += " (tiled if M>1, matvec if M=1)";
+    return std::string("cuda: ") + gpu::device_name() + ", matmul " + mm;
 }

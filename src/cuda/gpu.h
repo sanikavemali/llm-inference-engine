@@ -67,6 +67,11 @@ private:
 // reading straight from global memory.
 void matmul_naive(float* out, const float* x, const float* W, const float* b, int M, int K, int N);
 
+// Same kernel as matmul_naive, launched with 1-D blocks of 256 threads along N (one thread
+// per output column, grid.y = rows). For M == 1 (decode) every thread has work, whereas the
+// 16x16 launch leaves 15 of every 16 threads without a row. Requires M <= 65535.
+void matvec(float* out, const float* x, const float* W, const float* b, int M, int K, int N);
+
 // Same result, shared-memory tiled: each 16x16 thread block stages 16x16 tiles of x and W
 // in shared memory, so each value loaded from global memory is reused 16 times.
 void matmul_tiled(float* out, const float* x, const float* W, const float* b, int M, int K, int N);

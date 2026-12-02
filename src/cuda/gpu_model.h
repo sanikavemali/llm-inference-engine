@@ -14,11 +14,15 @@
 #include "loader.h"
 #include "model.h"
 
-enum class GpuMatmul { Naive, Tiled };
+// Which matmul kernel the GPU model uses.
+//   Auto  - tiled when M > 1 (prefill), matvec when M == 1 (decode). Default.
+//   Naive - always the naive 16x16 kernel; Tiled - always the tiled kernel.
+enum class GpuMatmul { Auto, Naive, Tiled };
+const char* gpu_matmul_name(GpuMatmul mm);
 
 class GPT2Cuda {
 public:
-    explicit GPT2Cuda(const Weights& w, GpuMatmul mm = GpuMatmul::Tiled);
+    explicit GPT2Cuda(const Weights& w, GpuMatmul mm = GpuMatmul::Auto);
 
     const Config& config() const { return cfg_; }
     GpuMatmul matmul_kind() const { return mm_; }

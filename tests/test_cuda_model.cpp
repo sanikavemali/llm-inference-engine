@@ -1,8 +1,8 @@
-// GPU forward-pass test: GPT2Cuda vs Hugging Face, for both matmul kernels (naive, tiled).
+// GPU forward-pass test: GPT2Cuda vs Hugging Face, for each matmul mode (naive, tiled, auto).
 //
 //   test_cuda_model <weights.bin> <acts.bin> <generate_ref.txt>
 //
-// For each matmul kernel:
+// For each matmul mode:
 //   1. forward(): every hooked stage vs HF's activations, in forward order (same stages and
 //      tolerance as test_model). Prints the first stage that diverges.
 //   2. The predicted next token equals HF's.
@@ -219,9 +219,9 @@ int main(int argc, char** argv) {
         std::printf("device: %s\n", gpu::device_name().c_str());
         GPT2Cuda model(w);
         int failures = 0;
-        for (GpuMatmul mm : {GpuMatmul::Naive, GpuMatmul::Tiled}) {
+        for (GpuMatmul mm : {GpuMatmul::Naive, GpuMatmul::Tiled, GpuMatmul::Auto}) {
             model.set_matmul(mm);
-            std::printf("\nmatmul: %s\n", mm == GpuMatmul::Naive ? "naive" : "tiled");
+            std::printf("\nmatmul: %s\n", gpu_matmul_name(mm));
             failures += run_checks(model, ref, tokens, parse_ids(gref["prompt_ids"]),
                                    parse_ids(gref["greedy_ids"]));
         }

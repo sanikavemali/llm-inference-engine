@@ -49,7 +49,8 @@ static void usage(const char* argv0) {
                  "  --gen-tokens N     decode steps (default 64)\n"
                  "common:\n"
                  "  --device D         cpu (default) or cuda\n"
-                 "  --gpu-matmul M     cuda matmul kernel: tiled (default) or naive\n"
+                 "  --gpu-matmul M     cuda matmul: auto (default: tiled for prefill, matvec for\n"
+                 "                     decode), or force naive or tiled\n"
                  "  --naive            cpu: the original single-threaded kernels (before/after)\n"
                  "  --threads N        cpu: threads for the optimized kernels (default: all cores)\n"
                  "  --no-simd          cpu: optimized kernels without NEON (multithreading only)\n"
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
     bool have_prompt = false, have_seed = false, stop_at_eot = true, bench = false;
     BenchOptions bopt;
     ExecConfig exec;
-    std::string device = "cpu", gpu_matmul = "tiled";
+    std::string device = "cpu", gpu_matmul = "auto";
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -107,7 +108,10 @@ int main(int argc, char** argv) {
     if (!bench && (!have_prompt || prompt.empty())) { usage(argv[0]); return 2; }
     if (opt.max_new_tokens < 1) { std::fprintf(stderr, "--max-tokens must be >= 1\n"); return 2; }
     if (device != "cpu" && device != "cuda") { std::fprintf(stderr, "--device must be cpu or cuda\n"); return 2; }
-    if (gpu_matmul != "tiled" && gpu_matmul != "naive") { std::fprintf(stderr, "--gpu-matmul must be tiled or naive\n"); return 2; }
+    if (gpu_matmul != "auto" && gpu_matmul != "tiled" && gpu_matmul != "naive") {
+        std::fprintf(stderr, "--gpu-matmul must be auto, tiled or naive\n");
+        return 2;
+    }
 #ifndef GPT2_WITH_CUDA
     if (device == "cuda") {
         std::fprintf(stderr, "--device cuda: this binary was built without CUDA (configure with -DGPT2_CUDA=ON)\n");
@@ -135,7 +139,10 @@ int main(int argc, char** argv) {
             dec = std::make_unique<CpuDecoder>(*cpu_model);
         } else {
 #ifdef GPT2_WITH_CUDA
-            gpu_model = std::make_unique<GPT2Cuda>(w, gpu_matmul == "naive" ? GpuMatmul::Naive : GpuMatmul::Tiled);
+            const GpuMatmul mm = gpu_matmul == "naive"   ? GpuMatmul::Naive
+                                 : gpu_matmul == "tiled" ? GpuMatmul::Tiled
+                                                         : GpuMatmul::Auto;
+            gpu_model = std::make_unique<GPT2Cuda>(w, mm);
             dec = std::make_unique<CudaDecoder>(*gpu_model);
 #endif
         }

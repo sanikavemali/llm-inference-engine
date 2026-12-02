@@ -160,3 +160,21 @@ decode:     145.1 tok/s  (+/- 1.9)       6.89 ms per token
 - Smaller weights: fp16 or int8 halves/quarters the bytes per token, the real decode limit
   (fp32 ceiling ~240 tok/s at 120 GB/s; fp16 ~480).
 - Batching several sequences per decode step: same weight reads, more tokens.
+
+# GPU (CUDA) results: Kaggle Tesla T4
+
+Same benchmark (128-token prompt, then 64 decode steps with the KV cache), `./build/gpt2 --bench --device cuda`.
+
+| matmul kernel (`--gpu-matmul`) | prefill tok/s | decode tok/s |
+|---|---:|---:|
+| naive (16x16 blocks, one thread per output, no reuse) | 2816 | 240 |
+| tiled (16x16 shared-memory tiles) | 3896 | 143 |
+| auto (tiled if M>1, matvec if M=1) | _pending Kaggle run_ | _pending_ |
+
+- Prefill (M = 128): tiling reuses each loaded value 16 times, so tiled is 1.38x faster than naive.
+- Decode (M = 1): both 16x16 launches leave 15 of 16 threads per block without a row. Tiled is
+  worse still: those idle threads load zero-padded tiles and every block hits two
+  `__syncthreads()` per k-tile, for one useful row.
+- Hence `auto` (now the default): tiled for prefill, and for decode a matrix-vector launch of the
+  same naive kernel with 1-D blocks of 256 threads along N (every thread owns one output column;
+  x[k] is a broadcast, W[k][j..j+255] a coalesced read).
