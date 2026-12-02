@@ -15,7 +15,9 @@ set(GPT2_WEIGHTS "${CMAKE_SOURCE_DIR}/weights/gpt2-124M.bin"
 # Engine core: a library, so main and the tests link the same code.
 add_library(gpt2
     src/loader.cpp
-    src/ops.cpp)
+    src/ops.cpp
+    src/attention.cpp
+    src/model.cpp)
 target_include_directories(gpt2 PUBLIC src)
 
 # Prints every tensor's name and shape.
@@ -37,3 +39,4 @@ add_executable(test_ops tests/test_ops.cpp)
 target_link_libraries(test_ops PRIVATE gpt2)
 target_include_directories(test_ops PRIVATE tests/data)
 add_test(NAME ops COMMAND test_ops)
+

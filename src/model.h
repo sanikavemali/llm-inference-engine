@@ -1,0 +1,60 @@
+#pragma once
+
+// GPT-2 forward pass on CPU: token IDs -> logits.
+//
+//   x = wte[tokens] + wpe[0..T-1]
+//   for each block:
+//       x = x + c_proj(attention(c_attn(ln_1(x))))
+//       x = x + mlp.c_proj(gelu(mlp.c_fc(ln_2(x))))
+//   logits = ln_f(x) @ wte^T          (LM head tied to the token embeddings)
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "loader.h"
+
+// Called at checkpoints during forward() so tests can inspect activations.
+// `data` is [rows, cols] row-major and only valid during the call.
+// Names: embed, h.{i}.ln_1, h.{i}.qkv, h.{i}.attn_heads, h.{i}.attn,
+//        h.{i}.ln_2, h.{i}.mlp, h.{i}.out, ln_f
+using ActivationHook =
+    std::function<void(const std::string& name, const float* data, int rows, int cols)>;
+
+class GPT2 {
+public:
+    // Looks up every tensor once and checks its shape. Throws on mismatch.
+    // `w` must outlive this object (the model holds pointers into it).
+    explicit GPT2(const Weights& w);
+
+    // tokens[T], 1 <= T <= n_ctx, each in [0, vocab_size).
+    // logits must hold T * vocab_size floats; row t = next-token scores after tokens[0..t].
+    void forward(const int* tokens, int T, float* logits, const ActivationHook& hook = nullptr);
+
+    const Config& config() const { return cfg_; }
+
+private:
+    struct Layer {
+        const float *ln_1_w, *ln_1_b;
+        const float *attn_w, *attn_b;            // c_attn      [C, 3C], [3C]
+        const float *attn_proj_w, *attn_proj_b;  // attn.c_proj [C, C],  [C]
+        const float *ln_2_w, *ln_2_b;
+        const float *fc_w, *fc_b;                // mlp.c_fc    [C, 4C], [4C]
+        const float *mlp_proj_w, *mlp_proj_b;    // mlp.c_proj  [4C, C], [C]
+    };
+
+    Config cfg_;
+    const float* wte_;    // [V, C]
+    const float* wpe_;    // [n_ctx, C]
+    const float* ln_f_w_;
+    const float* ln_f_b_;
+    std::vector<Layer> layers_;
+
+    // Scratch buffers, resized to T on each forward().
+    std::vector<float> x_;      // [T, C]   residual stream
+    std::vector<float> ln_;     // [T, C]   layernorm output
+    std::vector<float> qkv_;    // [T, 3C]
+    std::vector<float> heads_;  // [T, C]   attention output (merged heads)
+    std::vector<float> proj_;   // [T, C]   c_proj output before the residual add
+    std::vector<float> fc_;     // [T, 4C]  MLP hidden
+};
