@@ -6,6 +6,7 @@
 #include "attention.h"
 #include "attention_kv.h"
 #include "ops.h"
+#include "profile.h"
 
 namespace {
 
@@ -98,6 +99,41 @@ void GPT2::lm_head(const float* h, float* out) const {
     }
 }
 
+// ---- op dispatch: every op call goes through here (profiling, and the naive/fast switch) ----
+
+void GPT2::op_matmul(float* out, const float* x, const float* W, const float* b, int M, int K,
+                     int N) {
+    PROF_SCOPE(Matmul);
+    matmul(out, x, W, b, M, K, N);
+}
+
+// K/V == nullptr: plain causal attention over qkv. Otherwise the new tokens' K/V are
+// already in the cache at pos0.. and attention reads earlier positions from it.
+void GPT2::op_attention(float* out, const float* qkv, const float* K, const float* V, int T,
+                        int pos0, int H, int hd) {
+    PROF_SCOPE(Attention);
+    if (!K || pos0 == 0) {
+        attention(out, qkv, T, H, hd);  // nothing cached before: the hand-written attention()
+    } else {
+        attention_kv(out, qkv, 3 * H * hd, K, V, T, pos0, H, hd);
+    }
+}
+
+void GPT2::op_layernorm(float* out, const float* x, const float* g, const float* b, int M, int N) {
+    PROF_SCOPE(Layernorm);
+    layernorm(out, x, g, b, M, N);
+}
+
+void GPT2::op_gelu(float* x, int n) {
+    PROF_SCOPE(Gelu);
+    gelu(x, x, n);
+}
+
+void GPT2::op_residual(float* x, const float* y, size_t n) {
+    PROF_SCOPE(Residual);
+    add_inplace(x, y, n);
+}
+
 void GPT2::forward_impl(const int* tokens, int T, KVCache* cache, float* logits, bool last_only,
                         const ActivationHook& hook) {
     const int C = int(cfg_.n_embd);
@@ -128,22 +164,25 @@ void GPT2::forward_impl(const int* tokens, int T, KVCache* cache, float* logits,
     };
 
     // Embeddings: x[t] = wte[token_t] + wpe[pos0 + t]
+    {
+    PROF_SCOPE(Embed);
     for (int t = 0; t < T; ++t) {
         const float* te = wte_ + size_t(tokens[t]) * C;
         const float* pe = wpe_ + size_t(pos0 + t) * C;
         float* xt = x_.data() + size_t(t) * C;
         for (int c = 0; c < C; ++c) xt[c] = te[c] + pe[c];
     }
+    }
     emit("embed", x_.data(), C);
 
     for (size_t i = 0; i < layers_.size(); ++i) {
         const Layer& L = layers_[i];
-        const std::string p = "h." + std::to_string(i) + ".";
+        const std::string p = hook ? "h." + std::to_string(i) + "." : std::string();
 
         // Attention sub-block: x = x + c_proj(attention(c_attn(ln_1(x))))
-        layernorm(ln_.data(), x_.data(), L.ln_1_w, L.ln_1_b, T, C);
+        op_layernorm(ln_.data(), x_.data(), L.ln_1_w, L.ln_1_b, T, C);
         emit(p + "ln_1", ln_.data(), C);
-        matmul(qkv_.data(), ln_.data(), L.attn_w, L.attn_b, T, C, 3 * C);
+        op_matmul(qkv_.data(), ln_.data(), L.attn_w, L.attn_b, T, C, 3 * C);
         emit(p + "qkv", qkv_.data(), 3 * C);
 
         if (cache) {
@@ -155,34 +194,31 @@ void GPT2::forward_impl(const int* tokens, int T, KVCache* cache, float* logits,
                 std::copy(row + C, row + 2 * C, K + size_t(pos0 + t) * C);
                 std::copy(row + 2 * C, row + 3 * C, Vc + size_t(pos0 + t) * C);
             }
-            if (pos0 == 0) {
-                attention(heads_.data(), qkv_.data(), T, H, hd);  // prefill: nothing cached before
-            } else {
-                attention_kv(heads_.data(), qkv_.data(), 3 * C, K, Vc, T, pos0, H, hd);
-            }
+            op_attention(heads_.data(), qkv_.data(), K, Vc, T, pos0, H, hd);
         } else {
-            attention(heads_.data(), qkv_.data(), T, H, hd);
+            op_attention(heads_.data(), qkv_.data(), nullptr, nullptr, T, 0, H, hd);
         }
         emit(p + "attn_heads", heads_.data(), C);
-        matmul(proj_.data(), heads_.data(), L.attn_proj_w, L.attn_proj_b, T, C, C);
+        op_matmul(proj_.data(), heads_.data(), L.attn_proj_w, L.attn_proj_b, T, C, C);
         emit(p + "attn", proj_.data(), C);
-        add_inplace(x_.data(), proj_.data(), TC);
+        op_residual(x_.data(), proj_.data(), TC);
 
         // MLP sub-block: x = x + mlp.c_proj(gelu(mlp.c_fc(ln_2(x))))
-        layernorm(ln_.data(), x_.data(), L.ln_2_w, L.ln_2_b, T, C);
+        op_layernorm(ln_.data(), x_.data(), L.ln_2_w, L.ln_2_b, T, C);
         emit(p + "ln_2", ln_.data(), C);
-        matmul(fc_.data(), ln_.data(), L.fc_w, L.fc_b, T, C, 4 * C);
-        gelu(fc_.data(), fc_.data(), int(4 * TC));
-        matmul(proj_.data(), fc_.data(), L.mlp_proj_w, L.mlp_proj_b, T, 4 * C, C);
+        op_matmul(fc_.data(), ln_.data(), L.fc_w, L.fc_b, T, C, 4 * C);
+        op_gelu(fc_.data(), int(4 * TC));
+        op_matmul(proj_.data(), fc_.data(), L.mlp_proj_w, L.mlp_proj_b, T, 4 * C, C);
         emit(p + "mlp", proj_.data(), C);
-        add_inplace(x_.data(), proj_.data(), TC);
+        op_residual(x_.data(), proj_.data(), TC);
         emit(p + "out", x_.data(), C);
     }
     if (cache) cache->len += T;
 
-    layernorm(ln_.data(), x_.data(), ln_f_w_, ln_f_b_, T, C);
+    op_layernorm(ln_.data(), x_.data(), ln_f_w_, ln_f_b_, T, C);
     emit("ln_f", ln_.data(), C);
 
+    PROF_SCOPE(Logits);
     if (last_only) {
         lm_head(ln_.data() + size_t(T - 1) * C, logits);
     } else {

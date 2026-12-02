@@ -24,7 +24,8 @@ add_library(gpt2_core
     src/attention_kv.cpp
     src/model.cpp
     src/tokenizer.cpp
-    src/generate.cpp)
+    src/generate.cpp
+    src/bench.cpp)
 target_include_directories(gpt2_core PUBLIC src)
 
 # Text generation CLI: ./build/gpt2 "prompt" --max-tokens 50 --temperature 0.8 --top-k 40

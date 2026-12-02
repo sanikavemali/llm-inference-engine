@@ -65,6 +65,14 @@ private:
                       const ActivationHook& hook);
     void lm_head(const float* h, float* out) const;  // one row: out[v] = dot(h, wte[v])
 
+    // Op dispatch (model.cpp): each wraps one op with profiling.
+    void op_matmul(float* out, const float* x, const float* W, const float* b, int M, int K, int N);
+    void op_attention(float* out, const float* qkv, const float* K, const float* V, int T, int pos0,
+                      int H, int hd);
+    void op_layernorm(float* out, const float* x, const float* g, const float* b, int M, int N);
+    void op_gelu(float* x, int n);
+    void op_residual(float* x, const float* y, size_t n);
+
     struct Layer {
         const float *ln_1_w, *ln_1_b;
         const float *attn_w, *attn_b;            // c_attn      [C, 3C], [3C]

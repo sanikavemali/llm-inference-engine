@@ -1,4 +1,5 @@
 #include "ops.h"
+#include "profile.h"
 #include <cmath>
 
 // ---------------------------------------------------------------------------
@@ -75,6 +76,7 @@ void gelu(float* out, const float* x, int n) {
 // Subtracting the max prevents overflow; -inf entries become exactly 0.
 // ---------------------------------------------------------------------------
 void softmax(float* out, const float* x, int M, int N) {
+    PROF_SCOPE(Softmax);  // benchmark timing only (src/profile.h); no effect unless enabled
     for (int r = 0; r < M; ++r) {
         const float* xr = x + r * N;
         float* outr = out + r * N;

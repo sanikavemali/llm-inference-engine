@@ -3,6 +3,7 @@
 //   ./build/gpt2 "Alan Turing was" --max-tokens 50 --temperature 0.8 --top-k 40
 //   ./build/gpt2 "Alan Turing was" --greedy
 //   ./build/gpt2 "Alan Turing was" --no-cache       # recompute everything each step
+//   ./build/gpt2 --bench                            # prefill/decode tok/s + per-op breakdown
 //
 // Generated text goes to stdout; timing stats go to stderr.
 
@@ -13,6 +14,7 @@
 #include <random>
 #include <string>
 
+#include "bench.h"
 #include "generate.h"
 #include "loader.h"
 #include "model.h"
@@ -35,6 +37,12 @@ static void usage(const char* argv0) {
                  "  --seed S           RNG seed (default: random, printed in the stats)\n"
                  "  --no-cache         disable the KV cache (re-run the full sequence every step)\n"
                  "  --no-stop          keep going after <|endoftext|>\n"
+                 "benchmark (no prompt needed):\n"
+                 "  --bench            measure prefill/decode tok/s and per-op time\n"
+                 "  --runs N           measured runs (default 5, after 1 warmup)\n"
+                 "  --prompt-tokens N  prefill length (default 128)\n"
+                 "  --gen-tokens N     decode steps (default 64)\n"
+                 "common:\n"
                  "  --weights PATH     (default %s)\n"
                  "  --tokenizer PATH   (default %s)\n",
                  argv0, GPT2_DEFAULT_WEIGHTS, GPT2_DEFAULT_TOKENIZER);
@@ -44,7 +52,8 @@ int main(int argc, char** argv) {
     using clock = std::chrono::steady_clock;
     std::string prompt, weights_path = GPT2_DEFAULT_WEIGHTS, tok_path = GPT2_DEFAULT_TOKENIZER;
     GenerateOptions opt;
-    bool have_prompt = false, have_seed = false, stop_at_eot = true;
+    bool have_prompt = false, have_seed = false, stop_at_eot = true, bench = false;
+    BenchOptions bopt;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -64,6 +73,10 @@ int main(int argc, char** argv) {
             else if (a == "--seed") { opt.seed = std::stoull(value()); have_seed = true; }
             else if (a == "--no-cache") opt.use_cache = false;
             else if (a == "--no-stop") stop_at_eot = false;
+            else if (a == "--bench") bench = true;
+            else if (a == "--runs") bopt.runs = std::stoi(value());
+            else if (a == "--prompt-tokens") bopt.prompt_tokens = std::stoi(value());
+            else if (a == "--gen-tokens") bopt.gen_tokens = std::stoi(value());
             else if (a == "--weights") weights_path = value();
             else if (a == "--tokenizer") tok_path = value();
             else if (a.rfind("--", 0) == 0) { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(argv[0]); return 2; }
@@ -74,7 +87,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (!have_prompt || prompt.empty()) { usage(argv[0]); return 2; }
+    if (!bench && (!have_prompt || prompt.empty())) { usage(argv[0]); return 2; }
     if (opt.max_new_tokens < 1) { std::fprintf(stderr, "--max-tokens must be >= 1\n"); return 2; }
     if (!have_seed) opt.seed = (uint64_t(std::random_device{}()) << 32) | std::random_device{}();
 
@@ -86,6 +99,11 @@ int main(int argc, char** argv) {
         Tokenizer tok;
         tok.load(tok_path);
         double load_s = std::chrono::duration<double>(clock::now() - t0).count();
+
+        if (bench) {
+            bopt.label = "naive (single-threaded)";
+            return run_benchmark(model, tok, bopt);
+        }
 
         if (stop_at_eot) opt.stop_token = tok.eot_id();
         std::vector<int> ids = tok.encode(prompt);
