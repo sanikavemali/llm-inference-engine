@@ -51,6 +51,29 @@ def np_softmax(x):
     return e / e.sum(axis=-1, keepdims=True)
 
 
+def np_attention(qkv, n_head, hd):
+    """Causal multi-head attention. qkv [T, 3C] = [q | k | v] -> out [T, C] (merged heads)."""
+    qkv = qkv.astype(np.float64)
+    T, C = qkv.shape[0], n_head * hd
+    q, k, v = qkv[:, :C], qkv[:, C:2 * C], qkv[:, 2 * C:]
+    out = np.zeros((T, C))
+    mask = np.triu(np.ones((T, T), dtype=bool), k=1)  # True where j > i (future)
+    for h in range(n_head):
+        cols = slice(h * hd, (h + 1) * hd)
+        scores = q[:, cols] @ k[:, cols].T / math.sqrt(hd)
+        scores[mask] = -np.inf
+        out[:, cols] = np_softmax(scores) @ v[:, cols]
+    return out
+
+
+def torch_attention(qkv, n_head, hd):
+    T, C = qkv.shape[0], n_head * hd
+    q, k, v = t(qkv).split(C, dim=1)
+    heads = lambda a: a.view(T, n_head, hd).transpose(0, 1)  # [H, T, hd]
+    o = F.scaled_dot_product_attention(heads(q), heads(k), heads(v), is_causal=True)
+    return o.transpose(0, 1).reshape(T, C)
+
+
 # ---- cross-check against torch / HF -----------------------------------------
 
 def t(a):
@@ -173,6 +196,27 @@ def main():
         h.comment(f"{name}: {note}")
         h.ints(**{f"{name}_M": x.shape[0], f"{name}_N": x.shape[1]})
         h.array(f"{name}_x", x)
+        h.array(f"{name}_y", y)
+
+    # ---- causal multi-head attention ----
+    # attention_small is the worked example: T=3 tokens, 2 heads, head_dim 2 (C=4).
+    # Each qkv row is [q_h0 q_h1 | k_h0 k_h1 | v_h0 v_h1].
+    q = [[1, 0, 0, 1], [0, 1, 1, 0], [1, 1, 1, -1]]
+    k = [[1, 0, 1, 0], [0, 1, 0, 1], [1, 1, -1, 1]]
+    v = [[1, 2, 0, 1], [3, 4, 1, 0], [5, 6, 2, 2]]
+    small = f32(np.concatenate([q, k, v], axis=1))
+    T_r, H_r, hd_r = 5, 3, 4
+    cases = [
+        ("attention_small", small, 2, 2, "worked example: T=3, n_head=2, head_dim=2"),
+        ("attention_rand", f32(rng.standard_normal((T_r, 3 * H_r * hd_r))), H_r, hd_r,
+         f"random: T={T_r}, n_head={H_r}, head_dim={hd_r}"),
+    ]
+    for name, qkv, nh, hd, note in cases:
+        y = np_attention(qkv, nh, hd)
+        agree(name, y, torch_attention(qkv, nh, hd))
+        h.comment(f"{name}: {note}")
+        h.ints(**{f"{name}_T": qkv.shape[0], f"{name}_n_head": nh, f"{name}_head_dim": hd})
+        h.array(f"{name}_qkv", qkv)
         h.array(f"{name}_y", y)
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)

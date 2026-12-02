@@ -42,6 +42,12 @@ target_link_libraries(test_ops PRIVATE gpt2)
 target_include_directories(test_ops PRIVATE tests/data)
 add_test(NAME ops COMMAND test_ops)
 
+# attention() on small hand-checkable inputs (no weights needed).
+add_executable(test_attention tests/test_attention.cpp)
+target_link_libraries(test_attention PRIVATE gpt2)
+target_include_directories(test_attention PRIVATE tests/data)
+add_test(NAME attention COMMAND test_attention)
+
 # Forward pass vs HF, stage by stage. Activations come from scripts/gen_model_refs.py.
 add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE gpt2)
